@@ -76,7 +76,13 @@ export interface WarpTrack {
   namespace?: string;
   /** Payload encapsulation type: "cmaf", "loc", "mediatimeline", "eventtimeline". Required. */
   packaging?: string;
-  /** LOCMAF wire-format version. Present only when packaging is "locmaf". */
+  /**
+   * Parameters for the packaging value, a semicolon-separated list of
+   * key=value pairs (draft-ietf-moq-msf-02). A "locmaf" track carries its
+   * LOCMAF packaging version as the version key ("version=0.4").
+   */
+  packagingMetadata?: string;
+  /** LOCMAF packaging version up to 0.3, which predates packagingMetadata. */
   locmafVersion?: string;
   /** Whether new objects will be added to the track. Required. */
   isLive?: boolean;
@@ -410,4 +416,22 @@ export class WarpCatalogManager {
   public clearCatalog(): void {
     this.catalogData = null;
   }
+}
+
+/**
+ * The value of key in an MSF packagingMetadata string, a semicolon-separated
+ * list of key=value pairs, or undefined when the key is absent. Keys are
+ * case-sensitive, and the first occurrence of a key is used.
+ */
+export function packagingMetadataValue(
+  packagingMetadata: string,
+  key: string,
+): string | undefined {
+  for (const pair of packagingMetadata.split(";")) {
+    const eq = pair.indexOf("=");
+    if (eq > 0 && pair.slice(0, eq) === key) {
+      return pair.slice(eq + 1);
+    }
+  }
+  return undefined;
 }

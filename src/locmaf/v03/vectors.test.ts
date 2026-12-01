@@ -10,8 +10,11 @@
  *            canonical/*.cmfc.
  *
  * The corpus is read from the sibling checkout of Eyevinn/locmaf in
- * the moq-workspace; when it is absent (e.g. standalone CI) the suite
- * skips itself.
+ * the moq-workspace, or from LOCMAF_VECTORS_DIR (for instance the
+ * corpus of an older locmaf module release, to check another packaging
+ * version); when it is absent (e.g. standalone CI) the suite skips
+ * itself. Each case is checked at the packaging version its manifest
+ * names.
  */
 import { createHash } from "crypto";
 import * as fs from "fs";
@@ -20,17 +23,21 @@ import { fileURLToPath } from "url";
 
 import { LocmafGroupState, decodeObject, parseInitContext } from "./decoder";
 import { reconstructCanonical } from "./reconstruct";
+import { isLocmafVersion } from "./types";
 
-const vectorsDir = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../../locmaf/testdata/vectors",
-);
+const vectorsDir =
+  process.env.LOCMAF_VECTORS_DIR ??
+  path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../../../../locmaf/testdata/vectors",
+  );
 
 interface EffectiveJson {
   rawBoxes?: { length: number; sha256: string };
   sampleCount?: number;
   bmdt?: number;
   sampleDescriptionIndex?: number;
+  sequenceNumber?: number;
   durations?: number[];
   sizes?: number[];
   flags?: number[];
@@ -79,7 +86,7 @@ const caseNames = haveVectors
       .sort()
   : [];
 
-describeVectors("locmaf v0.3 golden-vector conformance", () => {
+describeVectors("locmaf golden-vector conformance", () => {
   it("finds the corpus", () => {
     expect(caseNames.length).toBeGreaterThan(0);
   });
@@ -90,10 +97,14 @@ describeVectors("locmaf v0.3 golden-vector conformance", () => {
       const manifest = JSON.parse(
         fs.readFileSync(path.join(caseDir, "manifest.json"), "utf8"),
       ) as Manifest;
-      expect(manifest.locmafVersion).toBe("0.3");
+      const version = manifest.locmafVersion;
+      if (!isLocmafVersion(version)) {
+        throw new Error(`unsupported packaging version ${version}`);
+      }
 
       const ctx = parseInitContext(
         fs.readFileSync(path.join(caseDir, "init.mp4")),
+        version,
       );
 
       const objectStems = Object.keys(manifest.files)
@@ -149,6 +160,7 @@ describeVectors("locmaf v0.3 golden-vector conformance", () => {
         expect(eff.sampleDescriptionIndex).toBe(
           expectJson.sampleDescriptionIndex,
         );
+        expect(eff.sequenceNumber).toBe(expectJson.sequenceNumber ?? 0);
         expect(eff.durations).toEqual(expectJson.durations);
         expect(eff.sizes).toEqual(expectJson.sizes);
         expect(eff.flags).toEqual(expectJson.flags);
@@ -172,7 +184,8 @@ describeVectors("locmaf v0.3 golden-vector conformance", () => {
         expect(eff.mdatPayload.byteLength).toBe(expectJson.mdatLength);
         expect(sha256Hex(eff.mdatPayload)).toBe(expectJson.mdatSha256);
 
-        // Rung 3: canonical bytes (mfhd sequence_number 0).
+        // Rung 3: canonical bytes (in version 0.3, mfhd
+        // sequence_number 0).
         const chunk = reconstructCanonical(ctx, eff, 0);
         expect(chunk).toEqual(wantCanonical);
       }

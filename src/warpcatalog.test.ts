@@ -3,6 +3,7 @@ import {
   MSF_SUPPORTED_VERSIONS,
   WarpCatalog,
   WarpCatalogManager,
+  packagingMetadataValue,
   trackHasCta608,
 } from "./warpcatalog";
 
@@ -200,5 +201,26 @@ describe("CTA-608 accessibility descriptor", () => {
         }),
       ).toBe(false);
     });
+  });
+});
+
+describe("packagingMetadataValue", () => {
+  it("finds a key in the semicolon-separated key=value list", () => {
+    expect(packagingMetadataValue("version=0.4", "version")).toBe("0.4");
+    expect(packagingMetadataValue("a=1;version=0.4;b=2", "version")).toBe(
+      "0.4",
+    );
+  });
+
+  it("uses the first occurrence of a key", () => {
+    expect(packagingMetadataValue("version=0.4;version=0.3", "version")).toBe(
+      "0.4",
+    );
+  });
+
+  it("matches keys exactly and case-sensitively", () => {
+    expect(packagingMetadataValue("Version=0.4", "version")).toBeUndefined();
+    expect(packagingMetadataValue("versions=0.4", "version")).toBeUndefined();
+    expect(packagingMetadataValue("", "version")).toBeUndefined();
   });
 });

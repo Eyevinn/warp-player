@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- LOCMAF packaging version 0.4 (`draft-einarsson-moq-locmaf-02`) alongside
+  0.3, signaled by the track's `packagingMetadata` (`version=0.4`): the
+  decoded `mfhd` sequence number and one canonical `trun` version per video
+  track.
+
 ### Changed
 
 - imscJS 2 renders TTML subtitles: XML is now read with the browser's

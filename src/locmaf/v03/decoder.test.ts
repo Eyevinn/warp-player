@@ -1,5 +1,5 @@
 /**
- * LOCMAF v0.3 decoder tests: a port of the Go reference tests
+ * LOCMAF decoder tests: a port of the Go reference tests
  * (github.com/Eyevinn/locmaf codec_test.go / rawboxes_test.go) decode
  * cases, plus parseInitContext against the golden-vector corpus.
  */
@@ -22,6 +22,7 @@ import {
   ELEMENT_TYPE_RAW_BOXES,
   LocmafMalformedError,
   type InitContext,
+  type LocmafVersion,
 } from "./types";
 
 // -----------------------------------------------------------------------------
@@ -92,7 +93,8 @@ const deltaObject = (props: Uint8Array, mdat?: Uint8Array): Uint8Array =>
   headerObject(ELEMENT_TYPE_DELTA_HEADER, props, mdat);
 
 /** Synthetic InitContext matching the Go tests' buildSyntheticMoov:
- * timescale 90000, trex dur 3000, size 1000, flags 0x01010000. */
+ * a video track, timescale 90000, trex dur 3000, size 1000, flags
+ * 0x01010000; packaging version 0.3 unless overridden. */
 function makeCtx(overrides: Partial<InitContext> = {}): InitContext {
   return {
     trackId: 1,
@@ -103,6 +105,9 @@ function makeCtx(overrides: Partial<InitContext> = {}): InitContext {
     trexDefaultSampleFlags: 0x01010000,
     protected: false,
     tencDefaultPerSampleIVSize: 0,
+    version: "0.3",
+    handlerType: "vide",
+    hasEditList: false,
     ...overrides,
   };
 }
@@ -643,23 +648,142 @@ describe("state poisoning", () => {
 });
 
 // -----------------------------------------------------------------------------
+// mfhd sequence number (packaging version 0.4), after the Go seqnum_test.go
+// -----------------------------------------------------------------------------
+
+describe("mfhd sequence number (version 0.4)", () => {
+  const ctx = makeCtx({ version: "0.4" });
+  // One sample at the trex default duration and size.
+  const mdat = fill(1000, 0x5a);
+  const fullProps = (...extra: Uint8Array[]): Uint8Array =>
+    cat(scalarField(10, 0), scalarField(14, 1), ...extra);
+  const fullWithSeq = (seq: number): Uint8Array =>
+    fullObject(seq === 0 ? fullProps() : fullProps(scalarField(18, seq)), mdat);
+  const stepDelta = (d: number | bigint): Uint8Array =>
+    deltaObject(deltaScalarField(20, d), mdat);
+  /** A state anchored by a full chunk with sequence number seq. */
+  const startedState = (seq: number): LocmafGroupState => {
+    const state = new LocmafGroupState();
+    decodeObject(fullWithSeq(seq), state, ctx);
+    return state;
+  };
+
+  it.each([
+    ["zero", [0, 0, 0], ["", ""]],
+    ["constant", [880000000, 880000000, 880000000], ["", ""]],
+    ["increment-wrap", [0xfffffffe, 0xffffffff, 0, 1], ["1402", "", ""]],
+    [
+      "jump-decrease",
+      [5, 6, 100, 101, 50, 50],
+      ["1402", "1480ba", "1480b9", "1467", "1466"],
+    ],
+  ])("derives the %s pattern", (_, seqs, props) => {
+    // The delta property blocks are the Go encoder's canonical output.
+    const state = new LocmafGroupState();
+    expect(
+      decodeObject(fullWithSeq(seqs[0]), state, ctx).eff!.sequenceNumber,
+    ).toBe(seqs[0]);
+    for (let i = 1; i < seqs.length; i++) {
+      const eff = decodeObject(
+        deltaObject(hex(props[i - 1]), mdat),
+        state,
+        ctx,
+      ).eff!;
+      expect(eff.sequenceNumber).toBe(seqs[i]);
+    }
+  });
+
+  it("repeats the number when the deletion marker lists the step", () => {
+    const state = startedState(10);
+    decodeObject(stepDelta(1), state, ctx);
+    const del = deltaObject(listField(27, unsignedList([20])), mdat);
+    expect(decodeObject(del, state, ctx).eff!.sequenceNumber).toBe(11);
+  });
+
+  it("rejects field 20 in a full header", () => {
+    const obj = fullObject(fullProps(scalarField(20, 2)), mdat);
+    expect(() => decodeObject(obj, new LocmafGroupState(), ctx)).toThrow(
+      LocmafMalformedError,
+    );
+  });
+
+  it("rejects field 18 above 32 bits", () => {
+    const obj = fullObject(fullProps(scalarField(18, 2n ** 32n)), mdat);
+    expect(() => decodeObject(obj, new LocmafGroupState(), ctx)).toThrow(
+      LocmafMalformedError,
+    );
+  });
+
+  it("rejects field 18 in a delta header", () => {
+    const obj = deltaObject(scalarField(18, 5), mdat);
+    expect(() => decodeObject(obj, startedState(5), ctx)).toThrow(
+      LocmafMalformedError,
+    );
+  });
+
+  it.each([
+    ["above", 2n ** 31n],
+    ["below", -(2n ** 31n) - 1n],
+    ["far outside", 2n ** 40n],
+  ])("rejects a step %s the signed 32-bit range", (_, d) => {
+    expect(() => decodeObject(stepDelta(d), startedState(5), ctx)).toThrow(
+      LocmafMalformedError,
+    );
+  });
+
+  it("accepts a step at the range limits", () => {
+    for (const d of [2 ** 31 - 1, -(2 ** 31)]) {
+      const eff = decodeObject(stepDelta(d), startedState(5), ctx).eff!;
+      expect(eff.sequenceNumber).toBe((5 + d) >>> 0);
+    }
+  });
+
+  it("skips fields 18 and 20 as unknown in version 0.3", () => {
+    const ctx03 = makeCtx({ version: "0.3" });
+    const state = new LocmafGroupState();
+    const full = decodeObject(fullWithSeq(7), state, ctx03).eff!;
+    expect(full.sequenceNumber).toBe(0);
+    const delta = decodeObject(
+      deltaObject(scalarField(18, 9), mdat),
+      state,
+      ctx03,
+    ).eff!;
+    expect(delta.sequenceNumber).toBe(0);
+    expect(delta.bmdt).toBe(3000n);
+  });
+});
+
+// -----------------------------------------------------------------------------
 // parseInitContext against the golden-vector corpus
 // -----------------------------------------------------------------------------
 
-const vectorsDir = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../../locmaf/testdata/vectors",
-);
+const vectorsDir =
+  process.env.LOCMAF_VECTORS_DIR ??
+  path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../../../../locmaf/testdata/vectors",
+  );
 
 const readVector = (rel: string): Uint8Array =>
   new Uint8Array(fs.readFileSync(path.join(vectorsDir, rel)));
+
+/** A case's init context, at the packaging version of its manifest. */
+const caseCtx = (name: string): InitContext => {
+  const manifest = JSON.parse(
+    Buffer.from(readVector(`${name}/manifest.json`)).toString("utf8"),
+  ) as { locmafVersion: LocmafVersion };
+  return parseInitContext(
+    readVector(`${name}/init.mp4`),
+    manifest.locmafVersion,
+  );
+};
 
 const corpusPresent = fs.existsSync(vectorsDir);
 const describeCorpus = corpusPresent ? describe : describe.skip;
 
 describeCorpus("parseInitContext (golden corpus)", () => {
   it("parses the varying-sizes init (unprotected)", () => {
-    const ctx = parseInitContext(readVector("varying-sizes/init.mp4"));
+    const ctx = caseCtx("varying-sizes");
     expect(ctx.trackId).toBe(1);
     expect(ctx.timescale).toBe(90000);
     expect(ctx.trexDefaultSampleDescriptionIndex).toBe(1);
@@ -668,17 +792,33 @@ describeCorpus("parseInitContext (golden corpus)", () => {
     expect(ctx.trexDefaultSampleFlags).toBe(0x01010000);
     expect(ctx.protected).toBe(false);
     expect(ctx.tencDefaultPerSampleIVSize).toBe(0);
+    expect(ctx.handlerType).toBe("vide");
+    expect(ctx.hasEditList).toBe(false);
   });
 
+  it("parses the cbcs-omit init (audio)", () => {
+    expect(caseCtx("cbcs-omit").handlerType).toBe("soun");
+  });
+
+  // The edit-list case exists from the packaging version 0.4 corpus.
+  (fs.existsSync(path.join(vectorsDir, "edit-list")) ? it : it.skip)(
+    "finds the edit list in the edit-list init",
+    () => {
+      const ctx = caseCtx("edit-list");
+      expect(ctx.handlerType).toBe("vide");
+      expect(ctx.hasEditList).toBe(true);
+    },
+  );
+
   it("parses the cenc-subsamples init (protected, IV size 8)", () => {
-    const ctx = parseInitContext(readVector("cenc-subsamples/init.mp4"));
+    const ctx = caseCtx("cenc-subsamples");
     expect(ctx.protected).toBe(true);
     expect(ctx.tencDefaultPerSampleIVSize).toBe(8);
     expect(ctx.timescale).toBe(90000);
   });
 
   it("decodes the varying-sizes objects to the pinned effective values", () => {
-    const ctx = parseInitContext(readVector("varying-sizes/init.mp4"));
+    const ctx = caseCtx("varying-sizes");
     const state = new LocmafGroupState();
     for (const name of ["g000_o000", "g000_o001", "g000_o002"]) {
       const obj = readVector(`varying-sizes/objects/${name}.locmafobj`);

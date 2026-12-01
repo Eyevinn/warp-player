@@ -250,6 +250,7 @@ describe("LOCMAF-reconstructed fragments hit the same extractor", () => {
 
     return {
       ctx: {
+        version: "0.4",
         trackId: 1,
         timescale: CMAF_TIMESCALE,
         trexDefaultSampleDescriptionIndex: 1,
@@ -258,11 +259,14 @@ describe("LOCMAF-reconstructed fragments hit the same extractor", () => {
         trexDefaultSampleFlags: 0,
         protected: false,
         tencDefaultPerSampleIVSize: 0,
+        handlerType: "vide",
+        hasEditList: false,
       },
       eff: {
         sampleCount: trun.sample_count,
         bmdt: BigInt(tfdt.baseMediaDecodeTime),
         sampleDescriptionIndex: 1,
+        sequenceNumber: 7,
         durations,
         sizes,
         flags,

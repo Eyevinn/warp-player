@@ -46,11 +46,13 @@ packagings:
 
 - **CMAF** (`packaging: "cmaf"`) — standard fragmented MP4, played through MSE.
 - **LOCMAF** (`packaging: "locmaf"`, [draft-einarsson-moq-locmaf]) — a compact
-  CMAF packaging (wire version 0.3) that trims per-object overhead on the wire.
+  CMAF packaging that trims per-object overhead on the wire.
   Objects are reconstructed into standard CMAF chunks before MSE append, so
   LOCMAF and CMAF share the same init data and render path. Decoding mirrors the
   reusable [`Eyevinn/locmaf`](https://github.com/Eyevinn/locmaf) reference
-  implementation; only LOCMAF packaging version `0.3` is accepted.
+  implementation. LOCMAF packaging versions `0.3` (draft-01) and `0.4`
+  (draft-02) are accepted, read from the track's `packagingMetadata` (`version=0.4`) or, for 0.3, its
+  `locmafVersion`.
 - **LOC** (`packaging: "loc"`, [draft-ietf-moq-loc]) — raw codec frames,
   decoded directly by the WebCodecs pipeline (clear content only).
 
@@ -66,10 +68,9 @@ FairPlay, and ClearKey) is signaled through the CMSF ContentProtection catalog
 fields; draft-ietf-moq-cmsf-01 is the revision that carries the `initData` and
 DRM/ContentProtection catalog fields this player relies on.
 
-Catalog documents can be checked against the draft-01 schema with the
+Catalog documents can be checked with the
 [msf-catalog-validator](https://github.com/Eyevinn/msf-catalog-validator), which
-validates MSF/CMSF draft-01 catalogs including the `locmaf` packaging and
-`locmafVersion`.
+validates MSF and CMSF catalogs, including `locmaf` tracks.
 
 ## Requirements
 
@@ -117,9 +118,9 @@ warp-player/
 │   │   ├── controller.ts # Displayed and measured subtitle subscriptions
 │   │   └── statsView.ts  # The subtitle comparison table
 │   ├── locmaf/           # LOCMAF (compact CMAF packaging) for the MSE pipeline
-│   │   ├── locmaf.ts     # Version-gating wrapper (LOCMAF v0.3 only)
+│   │   ├── locmaf.ts     # Version-gating wrapper (LOCMAF 0.3 and 0.4)
 │   │   ├── vi64.ts       # MOQT (draft-18 §1.4.1) varints + zigzag
-│   │   └── v03/          # v0.3 codec: decoder + canonical CMAF reconstruction
+│   │   └── v03/          # codec for 0.3 and 0.4: decoder + canonical CMAF reconstruction
 │   ├── pipeline/         # Pluggable render pipelines
 │   │   ├── index.ts                # IPlaybackPipeline + capability matrix
 │   │   ├── msePipeline.ts          # MSE/CMAF pipeline (with optional EME)

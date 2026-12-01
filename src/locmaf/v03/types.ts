@@ -1,5 +1,6 @@
 /**
- * Shared types for the LOCMAF v0.3 codec (draft-einarsson-moq-locmaf).
+ * Shared types for the LOCMAF codec (draft-einarsson-moq-locmaf),
+ * which implements packaging versions 0.3 and 0.4.
  *
  * The decoder (decoder.ts) turns one LOCMAF Object into its *effective
  * values* — the per-sample vectors after applying deltas, deletions,
@@ -9,8 +10,19 @@
  * (github.com/Eyevinn/locmaf) type for type.
  */
 
-/** LOCMAF packaging version implemented by this codec. */
-export const LOCMAF_VERSION = "0.3";
+/** LOCMAF packaging versions implemented by this codec. They share
+ * the wire format and the canonical reconstruction, except that 0.4
+ * carries the mfhd sequence number (field IDs 18 and 20) and gives a
+ * video track without an edit list trun version 1 in every chunk. */
+export const LOCMAF_VERSIONS = ["0.3", "0.4"] as const;
+export type LocmafVersion = (typeof LOCMAF_VERSIONS)[number];
+
+/** The latest LOCMAF packaging version implemented by this codec. */
+export const LOCMAF_VERSION: LocmafVersion = "0.4";
+
+export function isLocmafVersion(v: string): v is LocmafVersion {
+  return (LOCMAF_VERSIONS as readonly string[]).includes(v);
+}
 
 /** Element types: each element of an Object payload starts with an
  * element_type vi64; the mdat payload after the header is untagged.
@@ -42,6 +54,10 @@ export interface EffectiveValues {
   sampleCount: number;
   bmdt: bigint;
   sampleDescriptionIndex: number;
+  /** The mfhd sequence_number (unsigned 32-bit): absolute in a full
+   * chunk (0 when not carried), derived through the step in a delta
+   * chunk. Always 0 for a version 0.3 track. */
+  sequenceNumber: number;
 
   durations: number[];
   sizes: number[];
@@ -65,9 +81,12 @@ export interface EffectiveValues {
   mdatPayload: Uint8Array;
 }
 
-/** Track context extracted once from the CMAF Header (ftyp+moov):
+/** Track context extracted once from the CMAF Header (ftyp+moov),
+ * plus the track's LOCMAF packaging version from the catalog:
  * everything reconstruction and decoding need beyond the wire bytes. */
 export interface InitContext {
+  /** LOCMAF packaging version of the track. */
+  version: LocmafVersion;
   trackId: number;
   timescale: number;
   trexDefaultSampleDescriptionIndex: number;
@@ -78,6 +97,11 @@ export interface InitContext {
   protected: boolean;
   /** tenc.default_Per_Sample_IV_Size, 0 when unprotected. */
   tencDefaultPerSampleIVSize: number;
+  /** hdlr handler_type of the track ("vide", "soun", "subt", ...),
+   * empty when the CMAF Header has no hdlr. */
+  handlerType: string;
+  /** true iff the track's edts holds an EditListBox. */
+  hasEditList: boolean;
 }
 
 /** Result of decoding one LOCMAF Object: either a moof-carrying chunk
