@@ -24,12 +24,15 @@
  * A dependent sample (`ttmn`, `ttmb`, `vttn`) needs an earlier sample of the
  * same MoQ group, as it needs an earlier chunk of the same segment. A group
  * whose first object was lost therefore shows nothing until the next group.
+ * Each group arrives on its own stream, so the objects of two groups can
+ * interleave: the last chunk of one group can come after the first of the
+ * next. The receiver keeps the state of each of the latest groups apart.
  */
 import {
   createLocmafTrackState,
   type LocmafTrackState,
 } from "../locmaf/locmaf";
-import { decodeObject } from "../locmaf/v03/decoder";
+import { decodeObject, LocmafGroupState } from "../locmaf/v03/decoder";
 
 import {
   parseCmafSamples,
@@ -110,6 +113,35 @@ const utf8 = new TextDecoder("utf-8");
 /** Interned cue payloads are forgotten after this long without use. */
 const INTERN_TTL_MS = 30_000;
 
+/**
+ * The number of groups whose state is kept. A new group evicts the one that
+ * received an object longest ago; a late object of an evicted group then
+ * starts over, as a group whose first object was lost.
+ */
+export const OPEN_GROUPS = 4;
+
+/** What a MoQ group's later samples depend on; it never crosses groups. */
+interface GroupState {
+  /** LOCMAF: the state that delta headers apply to. */
+  readonly locmaf: LocmafGroupState;
+  /** stpc: the group's first document, which ttmb bodies are spliced into. */
+  headDocument: string | null;
+  /** stpc: the presentation states of the last parsed document, unclipped. */
+  stored: { interval: TtmlInterval; cue: TtmlCue }[] | null;
+  /** wvtc: the cues of the previous sample. */
+  previousVtt: VttCue[] | null;
+}
+
+/**
+ * Forget what the group's dependent samples would continue, after a sample
+ * or object of it was lost. A LOCMAF decoder error has reset `locmaf`.
+ */
+function dropDependencies(group: GroupState): void {
+  group.headDocument = null;
+  group.stored = null;
+  group.previousVtt = null;
+}
+
 export class SubtitleTrackReceiver {
   readonly sampleEntry: SubtitleSampleEntry;
   private readonly packaging: "cmaf" | "locmaf";
@@ -132,14 +164,8 @@ export class SubtitleTrackReceiver {
     droppedObjects: 0,
   };
 
-  /** The MoQ group being received; dependent samples never cross it. */
-  private group: bigint | null = null;
-  /** stpc: the group's first document, which ttmb bodies are spliced into. */
-  private headDocument: string | null = null;
-  /** stpc: the presentation states of the last parsed document, unclipped. */
-  private stored: { interval: TtmlInterval; cue: TtmlCue }[] | null = null;
-  /** wvtc: the cues of the previous sample. */
-  private previousVtt: VttCue[] | null = null;
+  /** The state of the latest groups, least recently received first. */
+  private readonly groups = new Map<bigint, GroupState>();
   /** End of the latest sample, the clock for forgetting interned payloads. */
   private lastSampleEndMs = 0;
 
@@ -199,58 +225,69 @@ export class SubtitleTrackReceiver {
     if (obj.data.length === 0) {
       return; // An object status such as end of group.
     }
-    if (obj.location.group !== this.group) {
-      this.startGroup(obj.location.group);
-    }
+    const group = this.groupState(obj.location.group);
     let samples: TextSample[];
     try {
-      samples = this.samplesOf(obj.data);
+      samples = this.samplesOf(obj.data, group);
     } catch (err) {
       this.stats.droppedObjects++;
       this.warn(
         `subtitles: dropping object ${obj.location.group}/${obj.location.object}: ${String(err)}`,
       );
-      this.dropGroupState();
+      dropDependencies(group);
       return;
     }
     for (const sample of samples) {
       this.stats.samples++;
       this.stats.mediaMs += sample.endMs - sample.startMs;
       try {
-        this.processSample(sample);
+        this.processSample(sample, group);
       } catch (err) {
         this.stats.droppedSamples++;
         this.warn(
           `subtitles: dropping sample at ${sample.startMs} ms: ${String(err)}`,
         );
-        this.dropGroupState();
+        dropDependencies(group);
       }
     }
   }
 
-  private startGroup(group: bigint): void {
-    this.group = group;
-    this.dropGroupState();
-    this.locmaf.group.reset();
+  /** The state of group `id`, new if none is kept. */
+  private groupState(id: bigint): GroupState {
+    let group = this.groups.get(id);
+    if (group) {
+      // Keep the map in order of the latest object received.
+      this.groups.delete(id);
+      this.groups.set(id, group);
+      return group;
+    }
+    group = {
+      locmaf: new LocmafGroupState(),
+      headDocument: null,
+      stored: null,
+      previousVtt: null,
+    };
+    this.groups.set(id, group);
+    for (const old of this.groups.keys()) {
+      if (this.groups.size <= OPEN_GROUPS) {
+        break;
+      }
+      this.groups.delete(old);
+    }
     const oldest = this.lastSampleEndMs - INTERN_TTL_MS;
     for (const [key, entry] of this.interned) {
       if (entry.lastMs < oldest) {
         this.interned.delete(key);
       }
     }
+    return group;
   }
 
-  private dropGroupState(): void {
-    this.headDocument = null;
-    this.stored = null;
-    this.previousVtt = null;
-  }
-
-  private samplesOf(data: Uint8Array): TextSample[] {
+  private samplesOf(data: Uint8Array, group: GroupState): TextSample[] {
     if (this.packaging === "cmaf") {
       return parseCmafSamples(data, this.locmaf.ctx);
     }
-    const result = decodeObject(data, this.locmaf.group, this.locmaf.ctx);
+    const result = decodeObject(data, group.locmaf, this.locmaf.ctx);
     if (result.raw !== undefined) {
       return parseCmafSamples(result.raw, this.locmaf.ctx);
     }
@@ -276,38 +313,38 @@ export class SubtitleTrackReceiver {
     return samples;
   }
 
-  private processSample(s: TextSample): void {
+  private processSample(s: TextSample, group: GroupState): void {
     this.lastSampleEndMs = s.endMs;
     switch (this.sampleEntry) {
       case "stpp":
         this.showTtml(this.parseDocument(utf8.decode(s.data), false), s);
         return;
       case "stpc":
-        this.stpcSample(s);
+        this.stpcSample(s, group);
         return;
       case "wvtt":
         this.showVtt(this.parseVtt(s.data), s);
         return;
       case "wvtc":
-        this.wvtcSample(s);
+        this.wvtcSample(s, group);
         return;
     }
   }
 
-  private stpcSample(s: TextSample): void {
+  private stpcSample(s: TextSample, group: GroupState): void {
     const box = wholeSampleBoxType(s.data, ["ttmn", "ttmb"]);
     if (box === "ttmn") {
-      if (!this.stored) {
+      if (!group.stored) {
         this.drop("ttmn without a document to continue");
         return;
       }
       this.stats.noChangeSamples++;
-      this.showTtml(this.stored, s);
+      this.showTtml(group.stored, s);
       return;
     }
     let text: string;
     if (box === "ttmb") {
-      const head = this.headDocument;
+      const head = group.headDocument;
       const spliced = head
         ? spliceBody(head, utf8.decode(s.data.subarray(8)))
         : null;
@@ -319,24 +356,24 @@ export class SubtitleTrackReceiver {
     } else {
       text = utf8.decode(s.data);
       // The first full document of the group is the head for its ttmb bodies.
-      this.headDocument ??= text;
+      group.headDocument ??= text;
     }
-    this.stored = this.parseDocument(text, box === "ttmb");
-    this.showTtml(this.stored, s);
+    group.stored = this.parseDocument(text, box === "ttmb");
+    this.showTtml(group.stored, s);
   }
 
-  private wvtcSample(s: TextSample): void {
+  private wvtcSample(s: TextSample, group: GroupState): void {
     if (wholeSampleBoxType(s.data, ["vttn"])) {
-      if (!this.previousVtt) {
+      if (!group.previousVtt) {
         this.drop("vttn without cues to continue");
         return;
       }
       this.stats.noChangeSamples++;
-      this.showVtt(this.previousVtt, s);
+      this.showVtt(group.previousVtt, s);
       return;
     }
-    this.previousVtt = this.parseVtt(s.data);
-    this.showVtt(this.previousVtt, s);
+    group.previousVtt = this.parseVtt(s.data);
+    this.showVtt(group.previousVtt, s);
   }
 
   private drop(reason: string): void {

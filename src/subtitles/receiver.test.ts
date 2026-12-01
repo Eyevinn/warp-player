@@ -10,7 +10,11 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
 
-import { SubtitleTrackReceiver, type SubtitleObject } from "./receiver";
+import {
+  OPEN_GROUPS,
+  SubtitleTrackReceiver,
+  type SubtitleObject,
+} from "./receiver";
 import type { SubtitleCue } from "./types";
 
 const dir = path.join(
@@ -55,6 +59,7 @@ function run(
   format: string,
   packaging: "cmaf" | "locmaf",
   drop?: (o: SubtitleObject) => boolean,
+  arrival: (objs: SubtitleObject[]) => SubtitleObject[] = (objs) => objs,
 ) {
   const shown: Shown[] = [];
   const warnings: string[] = [];
@@ -64,12 +69,30 @@ function run(
     sink: (start, end, cue) => shown.push({ start, end, cue }),
     onWarning: (w) => warnings.push(w),
   });
-  for (const obj of readObjects(format, packaging)) {
+  for (const obj of arrival(readObjects(format, packaging))) {
     if (!drop?.(obj)) {
       receiver.receiveObject(obj);
     }
   }
   return { receiver, shown, warnings, stats: receiver.getStats() };
+}
+
+/** The objects of the two groups in turn, as read from two streams at once. */
+function interleaved(objs: SubtitleObject[]): SubtitleObject[] {
+  const first = objs.filter((o) => o.location.group === BigInt(FIRST_GROUP));
+  const second = objs.filter((o) => o.location.group !== BigInt(FIRST_GROUP));
+  const out: SubtitleObject[] = [];
+  for (let i = 0; i < Math.max(first.length, second.length); i++) {
+    out.push(...first.slice(i, i + 1), ...second.slice(i, i + 1));
+  }
+  return out;
+}
+
+/** Shown intervals in time order, whatever order the objects came in. */
+function byTime(shown: Shown[]): string[] {
+  return shown
+    .map((s) => `${s.start}-${s.end}-${s.cue.key}`)
+    .sort((a, b) => parseFloat(a) - parseFloat(b) || a.localeCompare(b));
 }
 
 /** The text a cue shows, lines joined with "|". */
@@ -209,6 +232,52 @@ describe("SubtitleTrackReceiver on mlmpub output", () => {
       }
     });
   }
+
+  for (const packaging of ["cmaf", "locmaf"] as const) {
+    it(`keeps two groups apart when their objects interleave (${packaging})`, () => {
+      for (const format of ["stpc", "wvtt", "wvtc"]) {
+        const inOrder = run(format, packaging);
+        const { shown, warnings, stats } = run(
+          format,
+          packaging,
+          undefined,
+          interleaved,
+        );
+        expect(warnings).toEqual([]);
+        expect(stats.droppedObjects + stats.droppedSamples).toBe(0);
+        expect(byTime(shown)).toEqual(byTime(inOrder.shown));
+      }
+    });
+  }
+
+  it(`keeps the state of the latest ${OPEN_GROUPS} groups`, () => {
+    // The first group stops after chunk 9 while `others` other groups go
+    // by, each a copy of the second group, and then resumes.
+    const lateAfter = (others: number) => (objs: SubtitleObject[]) => {
+      const first = objs.filter(
+        (o) => o.location.group === BigInt(FIRST_GROUP),
+      );
+      const second = objs.filter(
+        (o) => o.location.group !== BigInt(FIRST_GROUP),
+      );
+      const copies = Array.from({ length: others }, (_, k) =>
+        second.map((o) => ({
+          ...o,
+          location: {
+            group: BigInt(FIRST_GROUP + 1 + k),
+            object: o.location.object,
+          },
+        })),
+      );
+      return [...first.slice(0, 10), ...copies.flat(), ...first.slice(10)];
+    };
+    const kept = run("wvtc", "locmaf", undefined, lateAfter(OPEN_GROUPS - 1));
+    expect(kept.warnings).toEqual([]);
+    // One group more evicts the first: its late deltas have nothing to apply to.
+    const evicted = run("wvtc", "locmaf", undefined, lateAfter(OPEN_GROUPS));
+    expect(evicted.stats.droppedObjects).toBeGreaterThan(0);
+    expect(evicted.warnings[0]).toMatch(/delta header before any full header/);
+  });
 
   it("keeps parsing and counting without a sink", () => {
     const receiver = new SubtitleTrackReceiver({
