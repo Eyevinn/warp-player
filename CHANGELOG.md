@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.3, signaled by the track's `packagingMetadata` (`version=0.4`): the
   decoded `mfhd` sequence number and one canonical `trun` version per video
   track.
+- MSF draft-02 catalogs (`"version": "draft-02"`), with CMSF as in its editor's
+  copy: delta updates, including `update`, are applied, and an invalid catalog
+  is rejected. The catalog is subscribed at the highest subscriber priority.
 
 ### Changed
 

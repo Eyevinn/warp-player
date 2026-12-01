@@ -1,7 +1,8 @@
 /**
  * MSF/CMSF catalog interface definitions and helper functions.
- * Based on draft-ietf-moq-msf-01 (MOQT Streaming Format) and
- * draft-ietf-moq-cmsf-01 (CMAF MOQT Streaming Format).
+ * Based on draft-ietf-moq-msf-02 (MOQT Streaming Format) and CMSF
+ * (draft-ietf-moq-cmsf, CMAF MOQT Streaming Format) as in its editor's copy,
+ * which also registers the "locmaf" packaging of draft-einarsson-moq-locmaf.
  */
 import { ILogger, LoggerFactory } from "./logger";
 
@@ -14,21 +15,27 @@ type CatalogCallback = (catalog: WarpCatalog) => void;
  * Section 5.1.1 requires a subscriber not to parse a catalog version it does
  * not understand, so anything outside this set is rejected.
  *
- * Two spellings are accepted because draft-ietf-moq-msf-01 contradicts itself
- * about which to use. Its Section 5.1.1 prose recommends the `draft-XX`
- * convention for Internet-Draft releases, and mlmpub follows it with
- * `"draft-01"`; every one of the fifteen JSON examples in the same document
- * instead shows `"1"`. Implementers copy the examples, so both forms are in
- * the wild and neither is wrong. They name the same format.
+ * `"draft-02"` is draft-ietf-moq-msf-02. `"draft-01"` and `"1"` both name
+ * draft-ietf-moq-msf-01, whose Section 5.1.1 prose recommends the `draft-XX`
+ * convention while every one of its fifteen JSON examples shows `"1"`, so
+ * both forms are in the wild. What draft-02 changed for a subscriber is
+ * additions and stricter validity rules, so one parser reads all three.
  */
-export const MSF_SUPPORTED_VERSIONS: readonly string[] = ["1", "draft-01"];
+export const MSF_SUPPORTED_VERSIONS: readonly string[] = [
+  "draft-02",
+  "draft-01",
+  "1",
+];
 
 /** The version this player names first when it has to name one. */
 export const MSF_SUPPORTED_VERSION = MSF_SUPPORTED_VERSIONS[0];
 
+/** The most Track Namespace Fields a namespace may have (MOQT Section 2.4.1). */
+const MAX_NAMESPACE_FIELDS = 32;
+
 /**
- * MSF catalog interface definition.
- * Conforms to draft-ietf-moq-msf-01.
+ * An independent MSF catalog (draft-ietf-moq-msf-02 Section 5.1), as
+ * received, or as left after applying delta updates to one.
  */
 export interface WarpCatalog {
   /** MSF version. Required. A JSON string; see MSF_SUPPORTED_VERSIONS. */
@@ -37,9 +44,7 @@ export interface WarpCatalog {
   generatedAt?: number;
   /** Signals that a previously live broadcast is complete. */
   isComplete?: boolean;
-  /** Ordered delta-update operations (draft-ietf-moq-msf-01 Section 5.1.6). */
-  deltaUpdate?: DeltaOperation[];
-  /** Array of track objects. Required for non-delta updates. */
+  /** Array of track objects. */
   tracks: WarpTrack[];
   /** Initialization data referenced by tracks via initRef (Section 5.1.7). */
   initDataList?: InitDataEntry[];
@@ -47,19 +52,39 @@ export interface WarpCatalog {
   contentProtections?: ContentProtection[];
 }
 
-/** A single delta-update operation (draft-ietf-moq-msf-01 Section 5.1.6). */
+/**
+ * A delta update (draft-ietf-moq-msf-02 Sections 5.1.6 and 5.3): operations
+ * on the previous catalog. It carries no version and no tracks array.
+ */
+export interface CatalogDelta {
+  generatedAt?: number;
+  deltaUpdate: DeltaOperation[];
+}
+
+/** The delta-update operations of draft-ietf-moq-msf-02 Section 5.1.6. */
+const DELTA_OPERATIONS: readonly string[] = [
+  "add",
+  "remove",
+  "clone",
+  "update",
+];
+
+/** A single delta-update operation (draft-ietf-moq-msf-02 Section 5.1.6). */
 export interface DeltaOperation {
   /** Operation type. */
-  op: "add" | "remove" | "clone";
+  op: "add" | "remove" | "clone" | "update";
   /** Tracks the operation applies to. */
   tracks: WarpTrack[];
 }
 
-/** An entry in the catalog-level initDataList (draft-ietf-moq-msf-01 Section 5.1.7). */
+/** An entry in the catalog-level initDataList (draft-ietf-moq-msf-02 Section 5.1.7). */
 export interface InitDataEntry {
   /** Reference id, unique within the catalog. */
   id: string;
-  /** Reference type. Currently only "inline" is defined. */
+  /**
+   * Reference type: "inline", or from draft-02 "track-property" or
+   * "object-property". Only "inline" is supported.
+   */
   type: string;
   /** Init payload as defined by type. For "inline": Base64-encoded init data. */
   data: string;
@@ -67,12 +92,15 @@ export interface InitDataEntry {
 
 /**
  * MSF/CMSF track interface definition.
- * Conforms to draft-ietf-moq-msf-01 and draft-ietf-moq-cmsf-01.
+ * Conforms to draft-ietf-moq-msf-02 and CMSF.
  */
 export interface WarpTrack {
-  /** Track name. Required. */
+  /** Track name. Required, and not empty. */
   name: string;
-  /** Namespace under which the track name is defined. */
+  /**
+   * Namespace under which the track name is defined: its Track Namespace
+   * Fields joined by '/' (draft-ietf-moq-msf-02 Section 5.2.2).
+   */
   namespace?: string;
   /** Payload encapsulation type: "cmaf", "loc", "mediatimeline", "eventtimeline". Required. */
   packaging?: string;
@@ -94,7 +122,7 @@ export interface WarpTrack {
   renderGroup?: number;
   /** Group of tracks that are alternate versions of one another. */
   altGroup?: number;
-  /** Reference to an entry in the catalog initDataList (Section 5.2.13). */
+  /** Reference to an entry in the catalog initDataList (Section 5.2.14). */
   initRef?: string;
   /** Track names this track depends on. */
   depends?: string[];
@@ -134,11 +162,13 @@ export interface WarpTrack {
   eventType?: string;
   /** References to DRM-related information in the contentProtections field in the root-level catalog*/
   contentProtectionRefIDs?: string[];
-  /** Parent track name for cloned tracks (only in cloneTracks). */
+  /** The track a "clone" or "update" delta operation applies to. */
   parentName?: string;
+  /** The namespace of parentName; by default the catalog track's. */
+  parentNamespace?: string;
   /**
    * Accessibility features carried by the track, as {scheme, value}
-   * descriptors (draft-ietf-moq-msf-01 Section 5.2.44). mlmpub uses this to
+   * descriptors (draft-ietf-moq-msf-02 Section 5.2.44). mlmpub uses this to
    * advertise in-band CTA-608 captions on a video track; see
    * {@link trackHasCta608}.
    */
@@ -148,7 +178,7 @@ export interface WarpTrack {
 
 /**
  * A single accessibility descriptor on a track
- * (draft-ietf-moq-msf-01 Section 5.2.44).
+ * (draft-ietf-moq-msf-02 Section 5.2.44).
  */
 export interface Accessibility {
   scheme: string;
@@ -209,6 +239,8 @@ export interface DRMService {
  */
 export class WarpCatalogManager {
   private catalogData: WarpCatalog | null = null;
+  /** The MoQ group of the current catalog's independent object, if known. */
+  private catalogGroup: bigint | undefined;
   private logger: ILogger;
   private catalogCallback: CatalogCallback | null = null;
 
@@ -222,62 +254,88 @@ export class WarpCatalogManager {
   }
 
   /**
-   * Handle received catalog data
+   * Handle a received catalog object: an independent catalog, which replaces
+   * the current one, or a delta update, which is applied to it. A catalog
+   * that is invalid is rejected and leaves the current one in place.
+   *
+   * Given the MoQ group of the object, the catalog follows the rules of
+   * draft-ietf-moq-msf-02 Section 5: a group starts with an independent
+   * catalog and continues with delta updates of it, and catalog objects of
+   * an older group than the current catalog's are ignored. The groups of a
+   * track arrive on separate streams, so a late object of an older group can
+   * come after the start of a newer one.
    * @param data The catalog data received from the server
-   * @param announceNamespace The namespace under which the catalog track was
-   *   announced. Per draft-ietf-moq-msf-00 §5.1.10, tracks without an explicit
-   *   namespace inherit it from the catalog track.
+   * @param announceNamespace The namespace of the catalog track. Per
+   *   draft-ietf-moq-msf-02 Section 5.2.2, a track without a namespace
+   *   inherits it, and a declared namespace replaces it.
+   * @param group The MoQ group of the catalog object, when known
    */
   public handleCatalogData(
-    data: WarpCatalog,
+    data: WarpCatalog | CatalogDelta,
     announceNamespace?: string,
+    group?: bigint,
   ): void {
     try {
       this.logger.info("Received catalog data");
 
-      // Validate that the data is an MSF/CMSF catalog
-      if (!data || typeof data !== "object" || !Array.isArray(data.tracks)) {
-        this.logger.error("Invalid catalog data format");
-        return;
-      }
-
-      // Reject catalog versions we do not understand (draft-ietf-moq-msf
-      // §5.1.1: a subscriber MUST NOT parse an unknown catalog version).
-      if (!MSF_SUPPORTED_VERSIONS.includes(data.version)) {
+      let catalog: WarpCatalog;
+      const isDelta =
+        !!data && typeof data === "object" && "deltaUpdate" in data;
+      try {
+        if (!data || typeof data !== "object") {
+          throw new Error("not a JSON object");
+        }
+        if (group !== undefined && this.catalogGroup !== undefined) {
+          if (group < this.catalogGroup) {
+            this.logger.info(
+              `Ignoring a catalog object of group ${group}, older than the ` +
+                `current catalog's group ${this.catalogGroup}`,
+            );
+            return;
+          }
+          if (isDelta && group !== this.catalogGroup) {
+            throw new Error(
+              `a delta update of group ${group} does not follow the ` +
+                `independent catalog of group ${this.catalogGroup}`,
+            );
+          }
+        }
+        catalog = isDelta
+          ? this.applyDelta(data as CatalogDelta, announceNamespace)
+          : independentCatalog(data as WarpCatalog, announceNamespace);
+      } catch (error) {
         this.logger.error(
-          `Unsupported MSF catalog version "${data.version}"; ` +
-            `expected one of ${MSF_SUPPORTED_VERSIONS.map((v) => `"${v}"`).join(", ")}`,
+          `Rejected invalid catalog: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
         );
         return;
       }
 
-      if (announceNamespace) {
-        const inherit = (tracks?: WarpTrack[]) => {
-          tracks?.forEach((t) => {
-            if (!t.namespace) {
-              t.namespace = announceNamespace;
-            }
-          });
-        };
-        inherit(data.tracks);
-        data.deltaUpdate?.forEach((op) => inherit(op.tracks));
+      this.catalogData = catalog;
+      if (group !== undefined) {
+        this.catalogGroup = group;
       }
-
-      // Store the catalog data
-      this.catalogData = data;
 
       // Log the catalog information
-      this.logger.info(`Processing MSF/CMSF catalog version ${data.version}`);
-      if (data.generatedAt) {
+      if (isDelta) {
         this.logger.info(
-          `Catalog generated at ${new Date(data.generatedAt).toISOString()}`,
+          `Applied a delta update of ${(data as CatalogDelta).deltaUpdate.length} operations`,
         );
       }
-      this.logger.info(`Found ${data.tracks.length} tracks in catalog`);
+      this.logger.info(
+        `Processing MSF/CMSF catalog version ${catalog.version}`,
+      );
+      if (catalog.generatedAt) {
+        this.logger.info(
+          `Catalog generated at ${new Date(catalog.generatedAt).toISOString()}`,
+        );
+      }
+      this.logger.info(`Found ${catalog.tracks.length} tracks in catalog`);
 
       // Separate tracks by type
-      const videoTracks = this.getTracksByType(data, "video");
-      const audioTracks = this.getTracksByType(data, "audio");
+      const videoTracks = this.getTracksByType(catalog, "video");
+      const audioTracks = this.getTracksByType(catalog, "audio");
 
       // Log summary of found tracks
       this.logger.info(
@@ -286,7 +344,7 @@ export class WarpCatalogManager {
 
       // Call the callback if set
       if (this.catalogCallback) {
-        this.catalogCallback(data);
+        this.catalogCallback(catalog);
       }
     } catch (error) {
       this.logger.error(
@@ -295,6 +353,116 @@ export class WarpCatalogManager {
         }`,
       );
     }
+  }
+
+  /**
+   * The catalog that a delta update makes of the current one
+   * (draft-ietf-moq-msf-02 Sections 5.1.6 and 5.3). The operations apply in
+   * order to a copy of the current tracks; an illogical one, such as adding
+   * a track that exists or removing one that does not, makes the whole delta
+   * invalid. Track names compare exactly, within their namespace.
+   */
+  private applyDelta(
+    delta: CatalogDelta,
+    announceNamespace: string | undefined,
+  ): WarpCatalog {
+    const base = this.catalogData;
+    if (!base) {
+      throw new Error("a delta update came before any independent catalog");
+    }
+    if (!Array.isArray(delta.deltaUpdate) || delta.deltaUpdate.length === 0) {
+      throw new Error("deltaUpdate holds no operations");
+    }
+    const tracks = structuredClone(base.tracks);
+    const indexOf = (namespace: string | undefined, name: string): number =>
+      tracks.findIndex(
+        (t) =>
+          (t.namespace ?? announceNamespace) ===
+            (namespace ?? announceNamespace) && t.name === name,
+      );
+    const label = (t: WarpTrack): string =>
+      `"${t.namespace ?? announceNamespace ?? ""}" "${t.name}"`;
+
+    delta.deltaUpdate.forEach((op, i) => {
+      const where = `deltaUpdate[${i}] ${op?.op}`;
+      if (!op || !DELTA_OPERATIONS.includes(op.op)) {
+        throw new Error(`${where}: unknown operation`);
+      }
+      if (!Array.isArray(op.tracks)) {
+        throw new Error(`${where}: no tracks array`);
+      }
+      for (const entry of op.tracks) {
+        switch (op.op) {
+          case "add": {
+            const track = structuredClone(entry);
+            checkTrack(track, where);
+            if (indexOf(track.namespace, track.name) >= 0) {
+              throw new Error(`${where}: track ${label(track)} exists`);
+            }
+            if (track.namespace === undefined && announceNamespace) {
+              track.namespace = announceNamespace;
+            }
+            tracks.push(track);
+            break;
+          }
+          case "remove": {
+            checkTrack(entry, where);
+            const index = indexOf(entry.namespace, entry.name);
+            if (index < 0) {
+              throw new Error(`${where}: no track ${label(entry)}`);
+            }
+            tracks.splice(index, 1);
+            break;
+          }
+          case "clone":
+          case "update": {
+            const { parentName, parentNamespace, ...fields } =
+              structuredClone(entry);
+            if (typeof parentName !== "string" || parentName === "") {
+              throw new Error(`${where}: no parentName`);
+            }
+            if (
+              parentNamespace !== undefined &&
+              !isValidCatalogNamespace(parentNamespace)
+            ) {
+              throw new Error(
+                `${where}: invalid parentNamespace ${JSON.stringify(parentNamespace)}`,
+              );
+            }
+            const parent = indexOf(parentNamespace, parentName);
+            if (parent < 0) {
+              throw new Error(
+                `${where}: no parent track ${label({ name: parentName, namespace: parentNamespace })}`,
+              );
+            }
+            // A clone takes every field of its parent, its namespace
+            // included, except those it declares; its name must be new.
+            const track = { ...structuredClone(tracks[parent]), ...fields };
+            checkTrack(track, where);
+            const existing = indexOf(track.namespace, track.name);
+            if (op.op === "clone") {
+              if (existing >= 0) {
+                throw new Error(`${where}: track ${label(track)} exists`);
+              }
+              tracks.push(track);
+            } else {
+              if (existing >= 0 && existing !== parent) {
+                throw new Error(`${where}: track ${label(track)} exists`);
+              }
+              tracks[parent] = track;
+            }
+            break;
+          }
+          default:
+            throw new Error(`${where}: unknown operation`);
+        }
+      }
+    });
+    return {
+      ...base,
+      generatedAt: delta.generatedAt ?? base.generatedAt,
+      tracks,
+    };
   }
 
   /**
@@ -317,15 +485,25 @@ export class WarpCatalogManager {
    * Resolve a track's initRef against the catalog initDataList.
    * @param track The track whose init data to resolve
    * @returns The Base64-encoded init data, or undefined if the track has no
-   *   initRef or the referenced entry is missing.
+   *   initRef, the referenced entry is missing, or the entry is not of the
+   *   "inline" type: the "track-property" and "object-property" types carry
+   *   the init data in MOQT properties, which this player does not read.
    */
   public getInitData(track: WarpTrack): string | undefined {
     if (!track.initRef || !this.catalogData?.initDataList) {
       return undefined;
     }
-    return this.catalogData.initDataList.find(
-      (entry) => entry.id === track.initRef,
-    )?.data;
+    const entry = this.catalogData.initDataList.find(
+      (e) => e.id === track.initRef,
+    );
+    if (entry && entry.type !== "inline") {
+      this.logger.warn(
+        `initDataList entry "${entry.id}" has type "${entry.type}"; ` +
+          `only "inline" init data is supported`,
+      );
+      return undefined;
+    }
+    return entry?.data;
   }
 
   /**
@@ -415,7 +593,71 @@ export class WarpCatalogManager {
    */
   public clearCatalog(): void {
     this.catalogData = null;
+    this.catalogGroup = undefined;
   }
+}
+
+/**
+ * Check an independent catalog and give each track without a namespace that
+ * of the catalog track. Throws when the catalog is invalid: a version this
+ * player does not understand, which Section 5.1.1 forbids parsing, no tracks
+ * array, or a track whose name or namespace is malformed.
+ */
+function independentCatalog(
+  data: WarpCatalog,
+  announceNamespace: string | undefined,
+): WarpCatalog {
+  if (!MSF_SUPPORTED_VERSIONS.includes(data.version)) {
+    throw new Error(
+      `unsupported MSF catalog version ${JSON.stringify(data.version)}; ` +
+        `expected one of ${MSF_SUPPORTED_VERSIONS.map((v) => `"${v}"`).join(", ")}`,
+    );
+  }
+  if (!Array.isArray(data.tracks)) {
+    throw new Error("no tracks array");
+  }
+  data.tracks.forEach((track, i) => {
+    checkTrack(track, `tracks[${i}]`);
+    if (track.namespace === undefined && announceNamespace) {
+      track.namespace = announceNamespace;
+    }
+  });
+  return data;
+}
+
+/**
+ * Check the name and any namespace of a track object. A track name must be a
+ * non-empty string (draft-ietf-moq-msf-02 Section 5.2.3), and a malformed
+ * namespace makes the catalog invalid (Section 5.2.2).
+ */
+function checkTrack(track: WarpTrack, where: string): void {
+  if (!track || typeof track !== "object") {
+    throw new Error(`${where}: not a track object`);
+  }
+  if (typeof track.name !== "string" || track.name === "") {
+    throw new Error(`${where}: the track name must be a non-empty string`);
+  }
+  if (
+    track.namespace !== undefined &&
+    !isValidCatalogNamespace(track.namespace)
+  ) {
+    throw new Error(
+      `${where}: invalid track namespace ${JSON.stringify(track.namespace)}`,
+    );
+  }
+}
+
+/**
+ * True for a valid catalog namespace (draft-ietf-moq-msf-02 Section 5.2.2): a
+ * string of 1 to 32 non-empty Track Namespace Fields separated by '/'. So it
+ * is not empty, does not begin or end with '/', and has no "//".
+ */
+export function isValidCatalogNamespace(namespace: unknown): boolean {
+  if (typeof namespace !== "string" || namespace === "") {
+    return false;
+  }
+  const fields = namespace.split("/");
+  return fields.length <= MAX_NAMESPACE_FIELDS && fields.every((f) => f !== "");
 }
 
 /**
