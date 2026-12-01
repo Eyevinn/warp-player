@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-01
+
+The player reads MSF draft-02 catalogs and LOCMAF packaging version 0.4, and
+still plays MSF draft-01 catalogs and LOCMAF 0.3. Release it before mlmpub
+moves to MSF draft-02 (moqlivemock #182): earlier players reject draft-02
+catalogs.
+
 ### Added
 
 - LOCMAF packaging version 0.4 (`draft-einarsson-moq-locmaf-02`) alongside
@@ -556,7 +563,8 @@ Full [MOQ Transport draft-14][moqt-d14] compliance release.
 - Support for video and audio track selection
 - Real-time playback metrics (buffer levels, latency, playback rate)
 
-[Unreleased]: https://github.com/Eyevinn/warp-player/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/Eyevinn/warp-player/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/Eyevinn/warp-player/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/Eyevinn/warp-player/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/Eyevinn/warp-player/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/Eyevinn/warp-player/compare/v0.14.0...v0.15.0
