@@ -1,6 +1,6 @@
 /**
- * Canonical CMAF reconstruction for LOCMAF v0.3
- * (draft-einarsson-moq-locmaf, "Canonical Reconstruction").
+ * Canonical CMAF reconstruction for LOCMAF packaging versions 0.3 and
+ * 0.4 (draft-einarsson-moq-locmaf, "Canonical Reconstruction").
  *
  * Effective values in, byte-exact canonical chunk out: each genBox
  * wrapped as an ISO box, then the moof, then the mdat. This is a
@@ -99,7 +99,7 @@ function deriveLayout(eff: EffectiveValues, ctx: InitContext): CanonicalLayout {
     sizePresent: false,
     flagsPresent: false,
     ctoPresent: false,
-    trunVersion: 0,
+    trunVersion: trackTrunV1(ctx) ? 1 : 0,
     cenc: false,
     auxSizes: [],
     auxEqual: false,
@@ -155,8 +155,8 @@ function deriveLayout(eff: EffectiveValues, ctx: InitContext): CanonicalLayout {
       l.flagsPresent = true;
     }
 
-    // CTOs present iff any ≠ 0; trun version 1 iff any is negative
-    // (draft §"trun").
+    // CTOs present iff any ≠ 0; trun version 1 also when any is
+    // negative (draft §"trun").
     for (const c of eff.ctos) {
       if (c !== 0) {
         l.ctoPresent = true;
@@ -321,10 +321,27 @@ function validateEffective(eff: EffectiveValues): void {
 }
 
 /**
+ * trackTrunV1 reports whether every canonical trun of the track is
+ * version 1. From packaging version 0.4 that holds for a video track
+ * (hdlr vide) whose CMAF Header has no EditListBox: CMAF lets a video
+ * track use either version 1 truns or an offset edit list with version
+ * 0 truns, not both, so the version follows the track and not the
+ * chunk. In version 0.3, and for other tracks, a chunk gets version 1
+ * only when it has a negative composition-time offset.
+ */
+function trackTrunV1(ctx: InitContext): boolean {
+  return (
+    ctx.version !== "0.3" && ctx.handlerType === "vide" && !ctx.hasEditList
+  );
+}
+
+/**
  * Build the canonical CMAF chunk bytes from effective values and the
- * track context. sequenceNumber goes into mfhd.sequence_number: pass 0
- * (the default) for the canonical form used in golden-vector
- * comparison; playback may pass the MoQ group ID (the draft allows it).
+ * track context. From packaging version 0.4, mfhd.sequence_number is
+ * the chunk's effective sequence number. Version 0.3 does not carry
+ * it, so the canonical value is 0 and sequenceNumber is written
+ * instead: pass 0 (the default) for the canonical form used in
+ * golden-vector comparison; playback may pass the MoQ group ID.
  * Throws LocmafMalformedError on inconsistent input (port
  * validateEffective) and on the canonical MUST-rejects (aux_size > 255,
  * mdat > 0xFFFFFFF7, moof overflowing trun.data_offset).
@@ -423,12 +440,10 @@ export function reconstructCanonical(
   // moof
   boxHeader(moofSize, "moof");
 
-  // mfhd: version 0, flags 0. The canonical sequence_number is 0; an
-  // implementation may derive the real one from the MOQT object
-  // identity (draft §"mfhd").
+  // mfhd: version 0, flags 0, then the sequence_number.
   boxHeader(mfhdSize, "mfhd");
   u32(0);
-  u32(sequenceNumber);
+  u32(ctx.version === "0.3" ? sequenceNumber : eff.sequenceNumber);
 
   // traf
   boxHeader(trafSize, "traf");

@@ -3,6 +3,7 @@ import type { InitContext } from "../locmaf/v03/types";
 import { boxesIn, parseCmafSamples, wholeSampleBoxType } from "./mp4";
 
 const CTX: InitContext = {
+  version: "0.4",
   trackId: 1,
   timescale: 1000,
   trexDefaultSampleDescriptionIndex: 1,
@@ -11,6 +12,8 @@ const CTX: InitContext = {
   trexDefaultSampleFlags: 0,
   protected: false,
   tencDefaultPerSampleIVSize: 0,
+  handlerType: "subt",
+  hasEditList: false,
 };
 
 function u32(n: number): number[] {

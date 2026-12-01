@@ -1,5 +1,6 @@
 /**
- * LOCMAF v0.3 wire-format decoder (draft-einarsson-moq-locmaf).
+ * LOCMAF wire-format decoder (draft-einarsson-moq-locmaf), for
+ * packaging versions 0.3 and 0.4.
  *
  * Decodes one LOCMAF Object payload — the element sequence of genBox /
  * full header / delta header / rawBoxes plus the untagged mdat bytes —
@@ -22,6 +23,7 @@ import {
   type EffectiveValues,
   type GenBox,
   type InitContext,
+  type LocmafVersion,
 } from "./types";
 
 /** Bound on trunSampleCount (and subsample totals) as a defence
@@ -53,6 +55,8 @@ export const fieldIDs = {
   trunSampleCount: 14,
   sencBytesOfProtectedData: 15,
   sencPerSampleIVSize: 16,
+  mfhdSequenceNumber: 18, // version 0.4, full-header-only
+  mfhdSequenceNumberStep: 20, // version 0.4, delta-header-only, signed
   deltaDeletedLocmafIDs: 27, // delta-only control list, plain unsigned
 } as const;
 
@@ -76,14 +80,24 @@ const KNOWN_UNSIGNED_LISTS = new Set<number>([
   fieldIDs.sencBytesOfProtectedData,
 ]);
 
-function isKnown(id: number): boolean {
+/** Whether a field ID is known. The sequence-number fields exist from
+ * version 0.4; a version 0.3 receiver skips them as unknown. */
+function isKnown(id: number, seqFields: boolean): boolean {
   return (
     KNOWN_SCALARS.has(id) ||
     KNOWN_UNSIGNED_LISTS.has(id) ||
     id === fieldIDs.trunSampleCompositionTimeOffsets ||
     id === fieldIDs.sencInitializationVector ||
-    id === fieldIDs.deltaDeletedLocmafIDs
+    id === fieldIDs.deltaDeletedLocmafIDs ||
+    (seqFields &&
+      (id === fieldIDs.mfhdSequenceNumber ||
+        id === fieldIDs.mfhdSequenceNumberStep))
   );
+}
+
+/** Whether a version carries the sequence-number fields (IDs 18, 20). */
+function hasSeqFields(version: LocmafVersion): boolean {
+  return version !== "0.3";
 }
 
 function malformed(msg: string): never {
@@ -116,6 +130,14 @@ export interface ChunkFields {
   lists: Map<number, bigint[]>;
   signedLists: Map<number, bigint[]>;
   rawBlobs: Map<number, Uint8Array>;
+  /** The chunk's effective mfhd sequence number (unsigned 32-bit). It
+   * lives outside the field maps because neither it nor the step
+   * follows the generic rules: ID 18 is full-header-only and derived
+   * in delta chunks, and the ID 20 step is a signed, delta-only scalar
+   * for which absence and 0 are the same state. */
+  seq: number;
+  /** seq minus the previous chunk's, in [-2^31, 2^31-1]. */
+  step: number;
 }
 
 function newChunkFields(): ChunkFields {
@@ -124,6 +146,8 @@ function newChunkFields(): ChunkFields {
     lists: new Map(),
     signedLists: new Map(),
     rawBlobs: new Map(),
+    seq: 0,
+    step: 0,
   };
 }
 
@@ -139,6 +163,8 @@ export class LocmafGroupState {
   private lists = new Map<number, bigint[]>();
   private signedLists = new Map<number, bigint[]>();
   private rawBlobs = new Map<number, Uint8Array>();
+  private seq = 0;
+  private step = 0;
   private anyStored = false;
 
   reset(): void {
@@ -146,6 +172,8 @@ export class LocmafGroupState {
     this.lists.clear();
     this.signedLists.clear();
     this.rawBlobs.clear();
+    this.seq = 0;
+    this.step = 0;
     this.anyStored = false;
   }
 
@@ -170,6 +198,8 @@ export class LocmafGroupState {
     for (const [k, v] of cf.rawBlobs) {
       this.rawBlobs.set(k, v.slice());
     }
+    this.seq = cf.seq;
+    this.step = cf.step;
     this.anyStored = true;
   }
 
@@ -187,6 +217,8 @@ export class LocmafGroupState {
     for (const [k, v] of this.rawBlobs) {
       cf.rawBlobs.set(k, v.slice());
     }
+    cf.seq = this.seq;
+    cf.step = this.step;
     return cf;
   }
 
@@ -348,7 +380,10 @@ function validateRawBoxes(data: Uint8Array): void {
 /** Split a property block into raw bytes per field ID via the parity
  * rule. Unknown field IDs are skipped (their framing is still parsed);
  * a repeated field ID rejects the block. */
-function rawProperties(data: Uint8Array): Map<number, Uint8Array> {
+function rawProperties(
+  data: Uint8Array,
+  seqFields: boolean,
+): Map<number, Uint8Array> {
   const out = new Map<number, Uint8Array>();
   const seen = new Set<bigint>();
   let pos = 0;
@@ -378,7 +413,7 @@ function rawProperties(data: Uint8Array): Map<number, Uint8Array> {
       pos += byteLen;
     }
     const id = Number(idv.value);
-    if (isKnown(id)) {
+    if (isKnown(id, seqFields)) {
       out.set(id, value);
     }
   }
@@ -413,12 +448,26 @@ function parseZigzagList(raw: Uint8Array, id: number): bigint[] {
 
 /** Interpret a full header's property block: every value absolute
  * (Full Chunk Encoding section). */
-function applyFullProperties(props: Uint8Array): ChunkFields {
-  const raw = rawProperties(props);
+function applyFullProperties(
+  props: Uint8Array,
+  seqFields: boolean,
+): ChunkFields {
+  const raw = rawProperties(props, seqFields);
   if (raw.has(fieldIDs.deltaDeletedLocmafIDs)) {
     malformed("field 27 in a full header");
   }
+  if (raw.has(fieldIDs.mfhdSequenceNumberStep)) {
+    malformed("field 20 in a full header");
+  }
   const cf = newChunkFields();
+  const seqBytes = raw.get(fieldIDs.mfhdSequenceNumber);
+  if (seqBytes !== undefined) {
+    const v = parseScalar(seqBytes, fieldIDs.mfhdSequenceNumber);
+    if (v > U32_MAX) {
+      malformed(`sequence number ${v} overflows 32 bits`);
+    }
+    cf.seq = Number(v);
+  }
   for (const [id, bytes] of raw) {
     if (KNOWN_SCALARS.has(id)) {
       cf.scalars.set(id, parseScalar(bytes, id));
@@ -440,16 +489,20 @@ function applyFullProperties(props: Uint8Array): ChunkFields {
 }
 
 /** Apply a delta header to the in-group reference: deletions first,
- * then per-field deltas; the BMDT is always derived (Delta Chunk
- * Encoding section). */
+ * then per-field deltas; the BMDT and the sequence number are always
+ * derived (Delta Chunk Encoding section). */
 function applyDeltaProperties(
   props: Uint8Array,
   prev: LocmafGroupState,
   trexDefaultSampleDuration: number,
+  seqFields: boolean,
 ): ChunkFields {
-  const raw = rawProperties(props);
+  const raw = rawProperties(props, seqFields);
   if (raw.has(fieldIDs.tfdtBaseMediaDecodeTime)) {
     malformed("field 10 in a delta header");
+  }
+  if (raw.has(fieldIDs.mfhdSequenceNumber)) {
+    malformed("field 18 in a delta header");
   }
 
   const cf = prev.snapshot();
@@ -464,9 +517,35 @@ function applyDeltaProperties(
       cf.lists.delete(id);
       cf.signedLists.delete(id);
       cf.rawBlobs.delete(id);
+      if (seqFields && id === fieldIDs.mfhdSequenceNumberStep) {
+        cf.step = 0; // absence and 0 are the same step state
+      }
     }
     raw.delete(fieldIDs.deltaDeletedLocmafIDs);
   }
+
+  // The step is a signed delta-coded scalar; the sequence number is the
+  // previous one plus the step, modulo 2^32.
+  const stepBytes = raw.get(fieldIDs.mfhdSequenceNumberStep);
+  if (stepBytes !== undefined) {
+    const d = readZig(
+      stepBytes,
+      0,
+      `delta scalar id ${fieldIDs.mfhdSequenceNumberStep}`,
+    ).value;
+    // Any valid step change lies well inside this range.
+    if (d < -(1n << 32n) || d > 1n << 32n) {
+      malformed(`sequence-number step delta ${d} out of range`);
+    }
+    cf.step += Number(d);
+    raw.delete(fieldIDs.mfhdSequenceNumberStep);
+  }
+  if (cf.step < -(2 ** 31) || cf.step > 2 ** 31 - 1) {
+    malformed(
+      `sequence-number step ${cf.step} outside the signed 32-bit range`,
+    );
+  }
+  cf.seq = (cf.seq + cf.step) >>> 0;
 
   // Scalars, with sample count first so list lengths are known.
   const applyScalarDelta = (id: number): void => {
@@ -890,6 +969,7 @@ function expandEffective(
     sampleCount: n,
     bmdt,
     sampleDescriptionIndex,
+    sequenceNumber: cf.seq,
     durations,
     sizes,
     flags,
@@ -941,9 +1021,10 @@ function decodeObjectInner(
     return { raw: elements.raw };
   }
 
+  const seqFields = hasSeqFields(ctx.version);
   let cf: ChunkFields;
   if (elements.headerType === ELEMENT_TYPE_FULL_HEADER) {
-    cf = applyFullProperties(elements.props);
+    cf = applyFullProperties(elements.props, seqFields);
     state.reset();
   } else {
     if (!state.hasAny) {
@@ -953,6 +1034,7 @@ function decodeObjectInner(
       elements.props,
       state,
       ctx.trexDefaultSampleDuration,
+      seqFields,
     );
   }
 
@@ -967,23 +1049,30 @@ function decodeObjectInner(
 
 /**
  * Parse the CMAF Header (ftyp+moov bytes) into the track context: the
- * tkhd track_ID (fallback trex), mdhd timescale, trex defaults, and
- * the tenc protection defaults. The init bytes themselves are raw CMAF
- * and are handed to MSE unchanged.
+ * tkhd track_ID (fallback trex), mdhd timescale, hdlr handler type,
+ * whether an edit list is present, trex defaults, and the tenc
+ * protection defaults. version is the track's LOCMAF packaging version
+ * from the catalog. The init bytes themselves are raw CMAF and are
+ * handed to MSE unchanged.
  *
  * This is a deliberate fixed-layout scanner rather than a general box
- * parser: only four boxes matter, their layouts are pinned by ISO
+ * parser: only a few boxes matter, their layouts are pinned by ISO
  * 14496-12 / 23001-7, and general-purpose readers have been observed
  * to silently drop the tenc inside protected sample entries.
  */
-export function parseInitContext(initSegment: Uint8Array): InitContext {
-  return parseInitManually(initSegment);
+export function parseInitContext(
+  initSegment: Uint8Array,
+  version: LocmafVersion,
+): InitContext {
+  return parseInitManually(initSegment, version);
 }
 
-/** Plain container boxes on the paths to tkhd, mdhd, trex, and tenc. */
+/** Plain container boxes on the paths to tkhd, mdhd, hdlr, elst, trex,
+ * and tenc. */
 const INIT_CONTAINERS = new Set([
   "moov",
   "trak",
+  "edts",
   "mdia",
   "minf",
   "stbl",
@@ -1002,7 +1091,8 @@ function u32be(data: Uint8Array, off: number): number {
 }
 
 /** Recursively collect the payloads (contents after the 8-byte box
- * header) of the first tkhd, mdhd, trex, and tenc boxes. Descends
+ * header) of the first tkhd, mdhd, hdlr, elst, trex, and tenc boxes.
+ * Descends
  * plain containers, stsd (FullBox + entry_count), and the protected
  * sample entries encv / enca (fixed visual / audio entry headers).
  * A declared size overrunning the available bytes is clamped rather
@@ -1029,6 +1119,8 @@ function scanInitBoxes(data: Uint8Array): Map<string, Uint8Array> {
         !found.has(type) &&
         (type === "tkhd" ||
           type === "mdhd" ||
+          type === "hdlr" ||
+          type === "elst" ||
           type === "trex" ||
           type === "tenc")
       ) {
@@ -1050,7 +1142,10 @@ function scanInitBoxes(data: Uint8Array): Map<string, Uint8Array> {
   return found;
 }
 
-function parseInitManually(initSegment: Uint8Array): InitContext {
+function parseInitManually(
+  initSegment: Uint8Array,
+  version: LocmafVersion,
+): InitContext {
   const boxes = scanInitBoxes(initSegment);
   const trex = boxes.get("trex");
   if (trex === undefined || trex.length < 24) {
@@ -1078,8 +1173,15 @@ function parseInitManually(initSegment: Uint8Array): InitContext {
   // truncated KID still yields the protection flags.
   const tenc = boxes.get("tenc");
   const isProtected = tenc !== undefined && tenc.length >= 8 && tenc[6] === 1;
+  // hdlr payload: version/flags, pre_defined, handler_type.
+  const hdlr = boxes.get("hdlr");
+  const handlerType =
+    hdlr !== undefined && hdlr.length >= 12
+      ? String.fromCharCode(hdlr[8], hdlr[9], hdlr[10], hdlr[11])
+      : "";
 
   return {
+    version,
     trackId,
     timescale,
     trexDefaultSampleDescriptionIndex: u32be(trex, 8),
@@ -1088,5 +1190,7 @@ function parseInitManually(initSegment: Uint8Array): InitContext {
     trexDefaultSampleFlags: u32be(trex, 20),
     protected: isProtected,
     tencDefaultPerSampleIVSize: isProtected && tenc !== undefined ? tenc[7] : 0,
+    handlerType,
+    hasEditList: boxes.has("elst"),
   };
 }

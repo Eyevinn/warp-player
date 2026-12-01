@@ -1,5 +1,5 @@
 /**
- * Tests for the LOCMAF v0.3 canonical CMAF reconstruction
+ * Tests for the LOCMAF canonical CMAF reconstruction
  * (draft-einarsson-moq-locmaf, "Canonical Reconstruction").
  *
  * The pinned byte expectations are copied verbatim from the Go
@@ -14,7 +14,12 @@ import * as path from "path";
 import { fileURLToPath } from "url";
 
 import { reconstructCanonical } from "./reconstruct";
-import { EffectiveValues, InitContext, LocmafMalformedError } from "./types";
+import {
+  EffectiveValues,
+  InitContext,
+  LocmafMalformedError,
+  type LocmafVersion,
+} from "./types";
 
 function hexToBytes(hex: string): Uint8Array {
   const out = new Uint8Array(hex.length / 2);
@@ -75,8 +80,9 @@ function findBox(b: Uint8Array, name: string): number {
   return idx < 0 ? -1 : idx - 4;
 }
 
-/** InitContext matching the Go tests' buildSyntheticMoov: track 1,
- * timescale 90000, trex dur 3000 / size 1000 / flags 0x01010000. */
+/** InitContext matching the Go tests' buildSyntheticMoov: video
+ * track 1, timescale 90000, trex dur 3000 / size 1000 / flags
+ * 0x01010000; packaging version 0.3 unless overridden. */
 function makeCtx(overrides: Partial<InitContext> = {}): InitContext {
   return {
     trackId: 1,
@@ -87,6 +93,9 @@ function makeCtx(overrides: Partial<InitContext> = {}): InitContext {
     trexDefaultSampleFlags: 0x01010000,
     protected: false,
     tencDefaultPerSampleIVSize: 0,
+    version: "0.3",
+    handlerType: "vide",
+    hasEditList: false,
     ...overrides,
   };
 }
@@ -96,6 +105,7 @@ function makeEff(overrides: Partial<EffectiveValues> = {}): EffectiveValues {
     sampleCount: 0,
     bmdt: 0n,
     sampleDescriptionIndex: 1,
+    sequenceNumber: 0,
     durations: [],
     sizes: [],
     flags: [],
@@ -182,6 +192,45 @@ describe("reconstructCanonical", () => {
     patched[22] = 0;
     patched[23] = 7;
     expect(bytesToHex(chunk7)).toBe(bytesToHex(patched));
+  });
+
+  it("gives a version 0.4 video track trun version 1", () => {
+    // TestGoldenFullObject at version 0.4: a video track without an
+    // edit list, so only the trun version changes.
+    const eff = goldenEff();
+    const chunk = reconstructCanonical(makeCtx({ version: "0.4" }), eff);
+    const want = goldenMoofHex.replace("7472756e00000205", "7472756e01000205");
+    expect(want).not.toBe(goldenMoofHex);
+    expect(bytesToHex(chunk.subarray(0, want.length / 2))).toBe(want);
+  });
+
+  it.each([
+    ["0.4 video without an edit list", { version: "0.4" }, 1],
+    ["0.4 video with an edit list", { version: "0.4", hasEditList: true }, 0],
+    ["0.4 audio", { version: "0.4", handlerType: "soun" }, 0],
+    ["0.4 subtitles", { version: "0.4", handlerType: "subt" }, 0],
+    ["0.3 video", { version: "0.3" }, 0],
+  ] as const)("chooses the trun version for %s", (_, overrides, want) => {
+    const chunk = reconstructCanonical(makeCtx(overrides), goldenEff());
+    expect(chunk[findBox(chunk, "trun") + 8]).toBe(want);
+  });
+
+  it("gives a chunk with a negative offset trun version 1", () => {
+    const eff = { ...goldenEff(), ctos: [-3000, 0] };
+    for (const overrides of [
+      { version: "0.3" },
+      { version: "0.4", hasEditList: true },
+      { version: "0.4", handlerType: "soun" },
+    ] as const) {
+      const chunk = reconstructCanonical(makeCtx(overrides), eff);
+      expect(chunk[findBox(chunk, "trun") + 8]).toBe(1);
+    }
+  });
+
+  it("writes the effective sequence number into mfhd from version 0.4", () => {
+    const eff = { ...goldenEff(), sequenceNumber: 880000000 };
+    const chunk = reconstructCanonical(makeCtx({ version: "0.4" }), eff, 7);
+    expect(readU32(chunk, 20)).toBe(880000000);
   });
 
   it("carries a single sample's size as a tfhd default", () => {
@@ -419,10 +468,12 @@ describe("reconstructCanonical", () => {
 // (locmaf/testdata/vectors): rebuild the canonical .cmfc from the
 // effective/*.json values (the mdat payload is not in the JSON — it is
 // the tail of the canonical file) and compare byte-for-byte.
-const vectorsDir = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../../locmaf/testdata/vectors",
-);
+const vectorsDir =
+  process.env.LOCMAF_VECTORS_DIR ??
+  path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../../../../locmaf/testdata/vectors",
+  );
 const haveVectors = fs.existsSync(vectorsDir);
 const describeVectors = haveVectors ? describe : describe.skip;
 if (!haveVectors) {
@@ -433,6 +484,7 @@ interface EffectiveJson {
   sampleCount?: number;
   bmdt?: number;
   sampleDescriptionIndex?: number;
+  sequenceNumber?: number;
   durations?: number[];
   sizes?: number[];
   flags?: number[];
@@ -454,6 +506,7 @@ function effFromJson(json: EffectiveJson, cmfc: Uint8Array): EffectiveValues {
     sampleCount: json.sampleCount ?? 0,
     bmdt: BigInt(json.bmdt ?? 0),
     sampleDescriptionIndex: json.sampleDescriptionIndex ?? 1,
+    sequenceNumber: json.sequenceNumber ?? 0,
     durations: json.durations ?? [],
     sizes: json.sizes ?? [],
     flags: json.flags ?? [],
@@ -480,7 +533,7 @@ describeVectors("reconstructCanonical against the golden corpus", () => {
     {
       // buildInit(90000, "video", 3000, 0, 0x01010000)
       name: "varying-sizes",
-      ctx: makeCtx({ trexDefaultSampleSize: 0 }),
+      ctx: makeCtx({ trexDefaultSampleSize: 0, handlerType: "vide" }),
       stem: "g000_o000",
     },
     {
@@ -490,6 +543,7 @@ describeVectors("reconstructCanonical against the golden corpus", () => {
         trexDefaultSampleSize: 0,
         protected: true,
         tencDefaultPerSampleIVSize: 8,
+        handlerType: "vide",
       }),
       stem: "g000_o000",
     },
@@ -503,6 +557,7 @@ describeVectors("reconstructCanonical against the golden corpus", () => {
         trexDefaultSampleFlags: 0x02000000,
         protected: true,
         tencDefaultPerSampleIVSize: 0,
+        handlerType: "soun",
       }),
       stem: "g000_o000",
     },
@@ -521,7 +576,12 @@ describeVectors("reconstructCanonical against the golden corpus", () => {
         ),
       ) as EffectiveJson;
 
-      const chunk = reconstructCanonical(c.ctx, effFromJson(json, cmfc));
+      // The canonical bytes follow the corpus's packaging version.
+      const manifest = JSON.parse(
+        fs.readFileSync(path.join(caseDir, "manifest.json"), "utf8"),
+      ) as { locmafVersion: LocmafVersion };
+      const ctx = { ...c.ctx, version: manifest.locmafVersion };
+      const chunk = reconstructCanonical(ctx, effFromJson(json, cmfc));
       expect(bytesToHex(chunk)).toBe(bytesToHex(cmfc));
     });
   }

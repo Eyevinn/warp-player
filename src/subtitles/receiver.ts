@@ -92,8 +92,12 @@ export interface SubtitleReceiverOptions {
   /** The raw CMAF init segment (the catalog init data). */
   initSegment: Uint8Array;
   packaging: "cmaf" | "locmaf";
-  /** LOCMAF packaging version from the catalog; checked for LOCMAF tracks. */
+  /** LOCMAF packaging version up to 0.3 from the catalog; checked for
+   * LOCMAF tracks. */
   locmafVersion?: string;
+  /** The catalog's packagingMetadata, whose version key holds the LOCMAF
+   * packaging version from 0.4; checked for LOCMAF tracks. */
+  packagingMetadata?: string;
   sink?: SubtitleCueSink | null;
   /** Clock for parse timing; performance.now by default. */
   now?: () => number;
@@ -160,7 +164,13 @@ export class SubtitleTrackReceiver {
     // The LOCMAF track state also carries the init context (timescale and
     // trex defaults) that plain CMAF chunks need.
     this.locmaf = createLocmafTrackState(
-      { name: "subtitles", locmafVersion: options.locmafVersion },
+      options.packaging === "locmaf"
+        ? {
+            name: "subtitles",
+            locmafVersion: options.locmafVersion,
+            packagingMetadata: options.packagingMetadata,
+          }
+        : { name: "subtitles" },
       options.initSegment,
     );
     this.sink = options.sink ?? null;

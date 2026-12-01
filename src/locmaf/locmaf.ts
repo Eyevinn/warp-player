@@ -2,12 +2,13 @@
  * LOCMAF packaging support for the MSE pipeline.
  *
  * LOCMAF is a compact CMAF packaging specified by the IETF draft
- * draft-einarsson-moq-locmaf. Only packaging version 0.3 is supported;
- * the codec lives in ./v03/ and this module is a thin version-gating
- * wrapper used by the player.
+ * draft-einarsson-moq-locmaf. Packaging versions 0.3 and 0.4 are
+ * supported; they differ only in the mfhd sequence-number fields and the
+ * canonical trun version of video, so one codec in ./v03/ handles both,
+ * and this module is a thin version-gating wrapper used by the player.
  */
 import type { MediaTrackInfo } from "../buffer/mediaBuffer";
-import type { WarpTrack } from "../warpcatalog";
+import { packagingMetadataValue, type WarpTrack } from "../warpcatalog";
 
 import {
   LocmafGroupState,
@@ -15,19 +16,24 @@ import {
   parseInitContext,
 } from "./v03/decoder";
 import { reconstructCanonical } from "./v03/reconstruct";
-import { LOCMAF_VERSION, type InitContext } from "./v03/types";
+import {
+  LOCMAF_VERSIONS,
+  isLocmafVersion,
+  type InitContext,
+  type LocmafVersion,
+} from "./v03/types";
 
-// LOCMAF packaging version this decoder understands. The CMSF catalog
-// Track advertises `locmafVersion` whenever packaging == "locmaf".
-export const LOCMAF_SUPPORTED_VERSION = LOCMAF_VERSION;
-export const LOCMAF_SUPPORTED_VERSIONS: ReadonlySet<string> = new Set([
-  LOCMAF_VERSION,
-]);
+// LOCMAF packaging versions this decoder understands. A "locmaf" track
+// signals its version as the version key of packagingMetadata ("0.4"),
+// or in the locmafVersion track field ("0.3").
+export const LOCMAF_SUPPORTED_VERSIONS: ReadonlySet<string> = new Set(
+  LOCMAF_VERSIONS,
+);
 
 /** Per-track LOCMAF state carried across objects within a group. */
 export interface LocmafTrackState {
-  /** LOCMAF packaging version ("0.3"). */
-  version: string;
+  /** LOCMAF packaging version of the track. */
+  version: LocmafVersion;
   /** The (raw CMAF) init segment handed to MSE. */
   initSegment: Uint8Array;
   /** Track context from the CMAF Header (trex/tenc defaults etc). */
@@ -52,30 +58,49 @@ function ensureUint8Array(data: Uint8Array | ArrayBuffer): Uint8Array {
   return data instanceof Uint8Array ? data : new Uint8Array(data);
 }
 
-function assertLocmafVersion(
-  track: Pick<WarpTrack, "name" | "locmafVersion">,
-): string {
-  const version = track.locmafVersion ?? LOCMAF_SUPPORTED_VERSION;
-  if (!LOCMAF_SUPPORTED_VERSIONS.has(version)) {
+/**
+ * The LOCMAF packaging version a track signals in the catalog: the
+ * version key of packagingMetadata, or else the locmafVersion track field
+ * that version 0.3 used. A track that signals neither is taken as 0.3.
+ * Throws for a packagingMetadata without a version key, which the draft
+ * forbids subscribing to, and for a version this decoder does not support.
+ */
+export function locmafTrackVersion(
+  track: Pick<WarpTrack, "name" | "locmafVersion" | "packagingMetadata">,
+): LocmafVersion {
+  const name = track.name ?? "<unnamed>";
+  let version: string;
+  if (track.packagingMetadata !== undefined) {
+    const v = packagingMetadataValue(track.packagingMetadata, "version");
+    if (v === undefined) {
+      throw new Error(
+        `track ${name}: packagingMetadata "${track.packagingMetadata}" has no LOCMAF version key`,
+      );
+    }
+    version = v;
+  } else {
+    version = track.locmafVersion ?? "0.3";
+  }
+  if (!isLocmafVersion(version)) {
     throw new Error(
-      `unsupported locmafVersion "${version}" on track ${
-        track.name ?? "<unnamed>"
-      }; this decoder supports "${LOCMAF_SUPPORTED_VERSION}"`,
+      `unsupported LOCMAF version "${version}" on track ${name}; this decoder supports ${LOCMAF_VERSIONS.join(
+        " and ",
+      )}`,
     );
   }
   return version;
 }
 
 export function createLocmafTrackState(
-  track: WarpTrack,
+  track: Pick<WarpTrack, "name" | "locmafVersion" | "packagingMetadata">,
   locmafInitSegment: Uint8Array | ArrayBuffer,
 ): LocmafTrackState {
-  const version = assertLocmafVersion(track);
+  const version = locmafTrackVersion(track);
   const initSegment = ensureUint8Array(locmafInitSegment);
   return {
     version,
     initSegment,
-    ctx: parseInitContext(initSegment),
+    ctx: parseInitContext(initSegment, version),
     group: new LocmafGroupState(),
   };
 }
@@ -94,8 +119,9 @@ export function initializeLocmafTrack(
 /**
  * Decode one LOCMAF Object and rebuild the CMAF chunk for MSE.
  *
- * A moof-carrying Object reconstructs canonically (with the MoQ group's
- * sequenceNumber in mfhd, as the draft permits for playback); a
+ * A moof-carrying Object reconstructs canonically (in version 0.3, which
+ * does not carry the mfhd sequence number, with the MoQ group's
+ * sequenceNumber in mfhd instead); a
  * rawBoxes Object passes its complete boxes through verbatim. A
  * malformed object is dropped with a warning — the group state is then
  * poisoned, so subsequent delta objects are also dropped until the

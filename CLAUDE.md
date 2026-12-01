@@ -105,7 +105,7 @@ warp-player/
 │   ├── locmaf/           # LOCMAF (compact CMAF packaging) for MSE pipeline
 │   │   ├── locmaf.ts     # Version-gating wrapper used by player.ts
 │   │   ├── vi64.ts       # Re-export of transport/vi64 (the canonical codec)
-│   │   └── v03/          # v0.3 codec: decoder, canonical reconstruction
+│   │   └── v03/          # 0.3 and 0.4 codec: decoder, canonical reconstruction
 │   ├── overlay/          # Timed-text overlay seam and its renderers
 │   ├── subtitles/        # Text subtitle tracks: CMAF/LOCMAF samples, TTML
 │   │                     #   (imscJS), WebVTT, paint-model receiver, stats
@@ -271,10 +271,19 @@ The codebase is organized into several key modules:
       draft-04 as the registry table settled
 
 11. **LOCMAF helpers** (`src/locmaf/locmaf.ts`, `src/locmaf/v03/`):
-    - Only LOCMAF packaging version **0.3** is supported;
-      `LOCMAF_SUPPORTED_VERSIONS` is `{"0.3"}`. `locmaf.ts` is a thin
-      version-gating wrapper over `v03/`.
-    - **v0.3** (`v03/decoder.ts`, `v03/reconstruct.ts`, `v03/types.ts`):
+    - LOCMAF packaging versions **0.3** and **0.4** are supported;
+      `LOCMAF_SUPPORTED_VERSIONS` is `{"0.3", "0.4"}`. `locmaf.ts` is a
+      thin version-gating wrapper over `v03/`: `locmafTrackVersion` reads
+      the `version` key of the track's `packagingMetadata`, or else the
+      `locmafVersion` field that 0.3 used, and refuses a
+      `packagingMetadata` without a `version` key.
+    - One codec handles both versions, which differ in two places only:
+      0.4 carries the mfhd sequence number (field IDs 18 and 20, which a
+      0.3 track skips as unknown), and gives a video track without an
+      edit list `trun` version 1 in every chunk (0.3: only a chunk with a
+      negative composition-time offset). `InitContext.version` selects
+      the behavior.
+    - **Codec** (`v03/decoder.ts`, `v03/reconstruct.ts`, `v03/types.ts`):
       the normative spec is the IETF draft
       [draft-einarsson-moq-locmaf](https://datatracker.ietf.org/doc/draft-einarsson-moq-locmaf/);
       the Go module github.com/Eyevinn/locmaf is the reference
@@ -286,12 +295,15 @@ The codebase is organized into several key modules:
       derived-only delta BMDT. The decoder yields \_effective values*;
       `reconstruct.ts` hand-writes the draft's canonical CMAF chunk
       (mfhd/tfhd/tfdt/trun + regenerated `saiz`/`saio`/`senc` for
-      protected tracks), with the MoQ group id as `mfhd.sequence_number`
-      during playback (0 in golden-vector comparison).
+      protected tracks). `mfhd.sequence_number` is the decoded value in
+      0.4; in 0.3 it is the MoQ group id during playback (0 in
+      golden-vector comparison).
     - Conformance: `v03/vectors.test.ts` runs the golden-vector ladder
       against the sibling `../locmaf/testdata/vectors` corpus (decode →
-      effective JSON → byte-exact canonical chunk); it skips when the
-      corpus is absent.
+      effective JSON → byte-exact canonical chunk), at the packaging
+      version each case's manifest names; it skips when the corpus is
+      absent. `LOCMAF_VECTORS_DIR` points it at another corpus, e.g. the
+      0.3 one of locmaf v0.2.1 in the Go module cache.
 
 ## Technical Notes
 
@@ -317,7 +329,9 @@ The codebase is organized into several key modules:
   (draft-ietf-moq-cmsf-01) for CMAF packaging
 - Tracks identify their payload format via the `packaging` field
   (`"cmaf"`, `"locmaf"`, `"loc"`, ...). LOCMAF tracks additionally
-  advertise `locmafVersion`, which the receiver gates on.
+  advertise their packaging version, as `packagingMetadata: "version=0.4"`
+  (draft-ietf-moq-msf-02) or, for 0.3, `locmafVersion`, which the receiver
+  gates on.
 - Initialization data lives in a catalog-level `initDataList`; each track
   points at an entry by `initRef` (draft-ietf-moq-msf-01). A CMAF track and
   its LOCMAF counterpart share one entry. Resolve via
@@ -340,21 +354,23 @@ The codebase is organized into several key modules:
 ### LOCMAF Packaging
 
 LOCMAF is a compact CMAF packaging used by mlmpub to cut bytes on the
-wire while staying compatible with the MSE pipeline. Only packaging
-version **0.3** is supported (`LOCMAF_SUPPORTED_VERSIONS = {"0.3"}`);
+wire while staying compatible with the MSE pipeline. Packaging versions
+**0.3** (draft-01) and **0.4** (draft-02) are supported (`LOCMAF_SUPPORTED_VERSIONS`);
 `src/locmaf/locmaf.ts` is a thin version-gating wrapper over
-`src/locmaf/v03/`:
+`src/locmaf/v03/`, one codec for both:
 
 - Routed through the MSE engine only (LOCMAF is unsupported on the
   WebCodecs engine — see the capability matrix in `src/pipeline/index.ts`)
-- **v0.3** (`src/locmaf/v03/`) — specified by the IETF draft
+- **Codec** (`src/locmaf/v03/`) — specified by the IETF draft
   [draft-einarsson-moq-locmaf](https://datatracker.ietf.org/doc/draft-einarsson-moq-locmaf/),
   mirroring the Go reference module github.com/Eyevinn/locmaf. Init data
   is raw CMAF (handed to MSE unchanged). Objects are element sequences
   (genBox / full header / delta header / rawBoxes) of (field_id, value)
   pairs under the parity rule, encoded with MOQT vi64 varints; sample
   flags travel as full 32-bit values and a delta chunk's BMDT is always
-  derived from the in-group state
+  derived from the in-group state. Version 0.4 adds the mfhd sequence
+  number (IDs 18 and 20) and gives a video track without an edit list
+  `trun` version 1 in every chunk
 - The decoder produces the draft's _effective values_; the canonical
   reconstruction hand-writes `moof+mdat` bytes — including regenerated
   `saiz`/`saio`/`senc` for protected tracks (ClearKey/ECCP) — so the
@@ -406,7 +422,7 @@ directly with WebCodecs:
 
 - Subtitle tracks (`role: "subtitle"`) never go to MSE. `src/subtitles/`
   reads the samples of each object itself — CMAF chunks directly, LOCMAF
-  objects through the v0.3 decoder's effective values — and feeds cues to a
+  objects through the LOCMAF decoder's effective values — and feeds cues to a
   "cues" channel of the overlay seam, rendered by
   `src/overlay/renderers/subtitles.ts`.
 - TTML goes through imscJS 2 (npm `imsc`, as in dash.js): `fromParser` +

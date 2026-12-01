@@ -154,6 +154,7 @@ export class SubtitleController {
         initSegment: init,
         packaging: track.packaging === "locmaf" ? "locmaf" : "cmaf",
         locmafVersion: track.locmafVersion,
+        packagingMetadata: track.packagingMetadata,
         onWarning: (msg) => this.deps.warn(`${msg} (${key})`),
       });
     } catch (err) {
