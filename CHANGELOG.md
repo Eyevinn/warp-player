@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Subtitles no longer drop a whole group when its objects interleave with the
   previous group's, as when that group's last chunk arrives late.
+- LOCMAF video and audio decode a late object of the previous group against
+  that group, instead of against the next group, which misplaced both.
 
 ## [0.17.0] - 2026-11-02
 
