@@ -4,13 +4,17 @@ import {
   decodeCtrlBody,
   encodeCtrlMessage,
   type Fetch,
+  type Subscribe,
 } from "./messages18";
 import { Version } from "./version";
 import {
   PARAM_LARGEST_OBJECT,
+  PARAM_SUBSCRIBER_PRIORITY,
   absoluteRangeFilter,
   fetchRange18,
   locationFilterParameter,
+  nextObjectFilter,
+  subscriberPriorityParameter,
 } from "./wire18";
 
 const ascii = (s: string): Uint8Array => new TextEncoder().encode(s);
@@ -82,6 +86,42 @@ describe("FETCH", () => {
       /only standalone/,
     );
     expect(() => encodeCtrlMessage(joining, Version.DRAFT_18)).not.toThrow();
+  });
+});
+
+describe("SUBSCRIBE", () => {
+  it.each([
+    ["draft-18", Version.DRAFT_18],
+    ["draft-22", Version.DRAFT_22],
+  ])("carries SUBSCRIBER_PRIORITY when asked to (%s)", (_, version) => {
+    const subscribe: Subscribe = {
+      kind: CtrlType.Subscribe,
+      requestId: 2n,
+      namespace: [ascii("a")],
+      name: ascii("catalog"),
+      parameters: [
+        locationFilterParameter(nextObjectFilter()),
+        subscriberPriorityParameter(0),
+      ],
+    };
+    const frame = encodeCtrlMessage(subscribe, version);
+    expect(frame[0]).toBe(CtrlType.Subscribe);
+    // prettier-ignore
+    const want = [
+      0x02, // Request ID
+      0x01, 0x01, 0x61, // Track Namespace (a)
+      0x07, ...ascii("catalog"), // Track Name
+      0x02, // two parameters, sorted by type, types delta-encoded
+      Number(PARAM_SUBSCRIBER_PRIORITY), 0x00, // SUBSCRIBER_PRIORITY 0
+      0x01, // LOCATION_FILTER (0x21) follows
+    ];
+    expect(bodyOf(frame).slice(0, want.length)).toEqual(want);
+  });
+
+  it("refuses a subscriber priority outside a uint8", () => {
+    for (const p of [-1, 256, 1.5]) {
+      expect(() => subscriberPriorityParameter(p)).toThrow(/uint8/);
+    }
   });
 });
 

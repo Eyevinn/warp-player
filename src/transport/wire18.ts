@@ -650,6 +650,17 @@ export function locationFilterParameter(filter: LocationFilter): Parameter {
   return { type: PARAM_LOCATION_FILTER, filter };
 }
 
+/**
+ * Build SUBSCRIBER_PRIORITY, a uint8 where a lower value is more important;
+ * a publisher assumes DEFAULT_SUBSCRIBER_PRIORITY when it is absent.
+ */
+export function subscriberPriorityParameter(priority: number): Parameter {
+  if (!Number.isInteger(priority) || priority < 0 || priority > 255) {
+    throw new Error(`subscriber priority ${priority} is not a uint8`);
+  }
+  return { type: PARAM_SUBSCRIBER_PRIORITY, number: BigInt(priority) };
+}
+
 /** Build FILL_PARAMETERS, which asks a draft-22 publisher for a fill. */
 export function fillParameter(inner: Parameter[]): Parameter {
   return { type: PARAM_FILL_PARAMETERS, parameters: inner };

@@ -27,7 +27,7 @@ This project implements a media player that:
 1. Establishes a WebTransport connection to a MOQ server
 2. Negotiates MOQ Transport draft-22 or draft-18 with the server
 3. Subscribes to and parses MSF/CMSF catalogs for available media
-   ([draft-ietf-moq-msf-01], [draft-ietf-moq-cmsf-01])
+   ([draft-ietf-moq-msf-02], [CMSF][cmsf-editors-copy])
 4. Subscribes to selected media tracks through the MOQ transport protocol
 5. Renders media through one of two interchangeable pipelines:
    - **MSE** for CMAF (`packaging: "cmaf"`) and LOCMAF
@@ -56,17 +56,22 @@ packagings:
 - **LOC** (`packaging: "loc"`, [draft-ietf-moq-loc]) — raw codec frames,
   decoded directly by the WebCodecs pipeline (clear content only).
 
-Catalogs follow **MSF [draft-ietf-moq-msf-01]** with **CMSF
-[draft-ietf-moq-cmsf-01]** for CMAF packaging. The catalog `version` string must
-be `"1"` or `"draft-01"`. Both are accepted, because
-[draft-ietf-moq-msf-01] is inconsistent: its examples all use `"1"`, while
-Section 5.1.1 recommends the `draft-XX` convention that `mlmpub` follows. Any
-other value is rejected unparsed, as that same section requires. Initialization data lives in a catalog-level `initDataList`,
-and each track references an entry by `initRef` — so a CMAF track and its LOCMAF
-counterpart share one init-data entry. Content protection (Widevine, PlayReady,
-FairPlay, and ClearKey) is signaled through the CMSF ContentProtection catalog
-fields; draft-ietf-moq-cmsf-01 is the revision that carries the `initData` and
-DRM/ContentProtection catalog fields this player relies on.
+Catalogs follow **MSF [draft-ietf-moq-msf-02]** with **CMSF** as in its
+[editor's copy][cmsf-editors-copy] for CMAF and LOCMAF packaging (the last
+published CMSF is [draft-ietf-moq-cmsf-01]). The catalog `version` string must
+be `"draft-02"`, or `"draft-01"` or `"1"` from an MSF draft-01 publisher
+([draft-ietf-moq-msf-01] uses both spellings for itself). Any other value is
+rejected unparsed, as Section 5.1.1 requires. Delta updates (`add`, `remove`,
+`clone` and `update`) are applied to the catalog of their group, and an invalid
+catalog, such as one with a malformed track namespace or an illogical delta
+update, is rejected. Initialization data lives in a catalog-level `initDataList`,
+and each track references an `inline` entry by `initRef`, so a CMAF track and
+its LOCMAF counterpart share one init-data entry. Content protection (Widevine,
+PlayReady, FairPlay, and ClearKey) is signaled through the CMSF
+ContentProtection catalog fields. Not supported yet from MSF draft-02: the
+`object` stream mapping of LOC tracks (the default `group` mapping is),
+compressed catalogs, catalogs that reference other catalogs, and init data
+carried in MOQT properties.
 
 Catalog documents can be checked with the
 [msf-catalog-validator](https://github.com/Eyevinn/msf-catalog-validator), which
@@ -273,7 +278,8 @@ See [CONFIG.md](CONFIG.md) for detailed configuration options.
   (auto-negotiated via WebTransport ALPN; can be forced from the UI or with
   `?draft=draft-22` / `?draft=draft-18` in the page URL)
 - MSF/CMSF catalog support for discovering available media streams
-  ([draft-ietf-moq-msf-01], [draft-ietf-moq-cmsf-01])
+  ([draft-ietf-moq-msf-02], [CMSF][cmsf-editors-copy]), including delta
+  updates
 - CMAF, LOCMAF (compact CMAF, [draft-einarsson-moq-locmaf]), and LOC packaging
 - Catalog retrieval via SUBSCRIBE plus a relative joining FETCH by default
   (draft-18), or a SUBSCRIBE that asks for a fill of the current group
@@ -503,7 +509,9 @@ Read our blogs and articles here:
 Want to know more about Eyevinn, contact us at info@eyevinn.se!
 
 [moqlivemock]: https://github.com/Eyevinn/moqlivemock
+[draft-ietf-moq-msf-02]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-msf-02
 [draft-ietf-moq-msf-01]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-msf-01
 [draft-ietf-moq-cmsf-01]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-cmsf-01
+[cmsf-editors-copy]: https://moq-wg.github.io/cmsf/draft-ietf-moq-cmsf.html
 [draft-einarsson-moq-locmaf]: https://datatracker.ietf.org/doc/draft-einarsson-moq-locmaf/
 [draft-ietf-moq-loc]: https://datatracker.ietf.org/doc/html/draft-ietf-moq-loc

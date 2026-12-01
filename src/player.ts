@@ -70,6 +70,13 @@ const CC1_LABEL = "CC1 (in-band CTA-608)";
  */
 const CATALOG_FILL_WAIT_MS = 3000;
 
+/**
+ * The SUBSCRIBER_PRIORITY of a catalog subscription: the highest, ahead of
+ * the media tracks at the default of 128, as draft-ietf-moq-msf-02
+ * Section 5 recommends, so a catalog update is not queued behind media.
+ */
+const CATALOG_SUBSCRIBER_PRIORITY = 0;
+
 /** Why CC1 cannot be shown, by caption availability. */
 const CC1_UNAVAILABLE = {
   "no-track": "no video track selected",
@@ -81,7 +88,7 @@ const CC1_UNAVAILABLE = {
 
 /**
  * Player class for handling MOQ transport connections, MSF/CMSF track subscriptions, and UI updates.
- * Conforms to draft-ietf-moq-msf-00 and draft-ietf-moq-cmsf-00.
+ * Conforms to draft-ietf-moq-msf-02 and CMSF (draft-ietf-moq-cmsf).
  */
 export class Player {
   private client: Client | null = null;
@@ -1218,7 +1225,7 @@ export class Player {
     this.renderNamespaceSelector();
 
     // Catalog retrieval mode: "joining" (SUBSCRIBE plus a relative joining
-    // FETCH, or a fill in draft-22: the MSF draft-01 §5 way, default),
+    // FETCH, or a fill in draft-22: the MSF draft-02 §5 way, default),
     // "subscribe", or "fetch"
     const catalogMode =
       (document.getElementById("catalogMode") as HTMLSelectElement)?.value ??
@@ -1266,7 +1273,7 @@ export class Player {
       this.logger.info(`Subscribing to catalog in namespace: ${namespaceStr}`);
 
       // Subscribe to the "catalog" track in the given namespace
-      const trackAlias = await this.client.subscribeTrack(
+      const { trackAlias } = await this.client.subscribeTrackWithInfo(
         namespaceStr,
         "catalog",
         (obj: MOQObject) => {
@@ -1274,7 +1281,11 @@ export class Player {
             const text = new TextDecoder().decode(obj.data);
             const catalog = JSON.parse(text); // If using CBOR, replace this with CBOR decoding
             // Use the catalog manager to handle the catalog data
-            this.catalogManager.handleCatalogData(catalog, namespaceStr);
+            this.catalogManager.handleCatalogData(
+              catalog,
+              namespaceStr,
+              obj.location.group,
+            );
           } catch (e) {
             this.logger.error(
               `Failed to decode catalog data: ${
@@ -1283,6 +1294,7 @@ export class Player {
             );
           }
         },
+        { subscriberPriority: CATALOG_SUBSCRIBER_PRIORITY },
       );
 
       // Store the track alias and create an unregister function
@@ -1325,7 +1337,7 @@ export class Player {
   }
 
   /**
-   * Retrieve the catalog the MSF draft-01 §5 way: join the catalog track at
+   * Retrieve the catalog the MSF draft-02 §5 way: join the catalog track at
    * its current Group, so the latest complete catalog (object 0 of that Group)
    * and any deltas up to the live edge arrive first, and the subscription
    * carries later updates.
@@ -1355,7 +1367,11 @@ export class Player {
       try {
         const text = new TextDecoder().decode(obj.data);
         const catalog = JSON.parse(text);
-        this.catalogManager.handleCatalogData(catalog, namespaceStr);
+        this.catalogManager.handleCatalogData(
+          catalog,
+          namespaceStr,
+          obj.location.group,
+        );
       } catch (e) {
         this.logger.error(
           `Failed to decode catalog data from ${source}: ${
@@ -1376,6 +1392,7 @@ export class Player {
       {
         filter: nextObjectFilter(),
         skipObjectsUpToLargest: true,
+        subscriberPriority: CATALOG_SUBSCRIBER_PRIORITY,
         ...(draft22 && {
           fill: {
             // One Group back from the Next Group: the current Group.
@@ -1497,7 +1514,11 @@ export class Player {
           try {
             const text = new TextDecoder().decode(obj.data);
             const catalog = JSON.parse(text);
-            this.catalogManager.handleCatalogData(catalog, namespaceStr);
+            this.catalogManager.handleCatalogData(
+              catalog,
+              namespaceStr,
+              obj.location.group,
+            );
           } catch (e) {
             this.logger.error(
               `Failed to decode fetched catalog data: ${

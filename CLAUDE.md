@@ -58,7 +58,7 @@ WARP Player is a browser-based TypeScript implementation of a media player,
 using the MOQ Transport protocol via WebTransport. It supports MOQ Transport
 draft-22 and draft-18 (negotiated through WebTransport ALPN) and uses the
 MSF/CMSF catalog format
-(draft-ietf-moq-msf-01 / draft-ietf-moq-cmsf-01) to discover media tracks.
+(draft-ietf-moq-msf-02 / the CMSF editor's copy) to discover media tracks.
 
 Playback runs through one of two interchangeable render pipelines selected
 per session:
@@ -141,9 +141,11 @@ the codec for both drafts; where draft-22 differs (the parameter registry,
 LOCATION_FILTER's encoding, FETCH's range, GOAWAY, PUBLISH_STATE_NOTIFY) they
 take the session's `Version`.
 
-For the catalog, the specification used is MSF (draft-ietf-moq-msf-01)
-with CMSF (draft-ietf-moq-cmsf-01) for CMAF packaging. LOC packaging
-follows draft-ietf-moq-loc-04.
+For the catalog, the specification used is MSF (draft-ietf-moq-msf-02)
+with CMSF for CMAF and LOCMAF packaging, as in the CMSF editor's copy
+(https://moq-wg.github.io/cmsf/draft-ietf-moq-cmsf.html; the last published
+revision is draft-ietf-moq-cmsf-01, and CMSF is slow to publish). LOC
+packaging follows draft-ietf-moq-loc-04.
 
 The codebase is organized into several key modules:
 
@@ -307,7 +309,7 @@ The codebase is organized into several key modules:
 
 ## Technical Notes
 
-1. The implementation supports MOQ Transport draft-22 and draft-18, with the MSF/CMSF catalog format (draft-ietf-moq-msf-01 / draft-ietf-moq-cmsf-01) and LOC packaging (draft-ietf-moq-loc-04).
+1. The implementation supports MOQ Transport draft-22 and draft-18, with the MSF/CMSF catalog format (draft-ietf-moq-msf-02 / the CMSF editor's copy) and LOC packaging (draft-ietf-moq-loc-04).
 2. WebTransport is available in Chrome 87+, Edge 87+, Firefox, and Safari 26.4+. The WebCodecs render engine additionally requires WebCodecs (Chrome 94+, Edge 94+, Safari 16.4+, Firefox 130+).
 3. The client uses MSB (Most Significant Byte) 16-bit length fields for control messages.
 4. Media data is delivered either as CMAF (ISO BMFF) — including the LOCMAF packaging, which is expanded back into CMAF chunks before MSE append — for the MSE pipeline, or as raw codec payloads (length-prefixed AVC/HEVC NALUs, raw AV1 OBU temporal units, raw AAC access units, raw Opus packets) for the WebCodecs pipeline.
@@ -325,28 +327,40 @@ The codebase is organized into several key modules:
 
 ### MSF/CMSF Catalog Format
 
-- Catalog parsing follows draft-ietf-moq-msf-01 with CMSF
-  (draft-ietf-moq-cmsf-01) for CMAF packaging
+- Catalog parsing follows draft-ietf-moq-msf-02 with CMSF as in its
+  editor's copy, for CMAF and LOCMAF packaging
 - Tracks identify their payload format via the `packaging` field
   (`"cmaf"`, `"locmaf"`, `"loc"`, ...). LOCMAF tracks additionally
   advertise their packaging version, as `packagingMetadata: "version=0.4"`
   (draft-ietf-moq-msf-02) or, for 0.3, `locmafVersion`, which the receiver
   gates on.
 - Initialization data lives in a catalog-level `initDataList`; each track
-  points at an entry by `initRef` (draft-ietf-moq-msf-01). A CMAF track and
+  points at an entry by `initRef` (draft-ietf-moq-msf-02). A CMAF track and
   its LOCMAF counterpart share one entry. Resolve via
-  `WarpCatalogManager.getInitData(track)`.
-- The catalog `version` is a JSON string. Both `"1"` and `"draft-01"` are
-  accepted; see `MSF_SUPPORTED_VERSIONS` in `src/warpcatalog.ts`. The draft
-  disagrees with itself here -- all fifteen JSON examples in
-  draft-ietf-moq-msf-01 use `"1"`, while its Section 5.1.1 prose recommends
-  the `draft-XX` convention that mlmpub emits -- so both forms occur in
-  practice. That same section forbids parsing a version the subscriber does
-  not understand, so anything else is rejected.
-- Tracks that omit `namespace` inherit it from the announce namespace of
-  the catalog track they were delivered on
-- Delta updates are an ordered `deltaUpdate` array of `{op, tracks}`
-  operations applied on top of the previously delivered catalog
+  `WarpCatalogManager.getInitData(track)`, which reads only `inline`
+  entries (not draft-02's `track-property` / `object-property` types).
+- The catalog `version` is a JSON string: `"draft-02"`, or for an MSF
+  draft-01 publisher `"draft-01"` or `"1"` (draft-ietf-moq-msf-01's
+  examples use `"1"` while its Section 5.1.1 prose recommends `draft-XX`);
+  see `MSF_SUPPORTED_VERSIONS` in `src/warpcatalog.ts`. Section 5.1.1
+  forbids parsing a version the subscriber does not understand, so anything
+  else is rejected.
+- Track namespaces are '/'-joined strings of 1-32 non-empty fields, and
+  track names are non-empty; a malformed one makes the catalog invalid.
+  Tracks that omit `namespace` inherit the catalog track's namespace, and a
+  declared one replaces it (draft-02 Section 5.2.2).
+- A delta update has a `deltaUpdate` array of `{op, tracks}` operations
+  (`add`, `remove`, `clone`, `update`) and no `version` or `tracks`;
+  `WarpCatalogManager` applies it to a copy of the current catalog, and an
+  illogical operation rejects the whole delta. Given the catalog object's
+  MoQ group, a delta applies only within the group of its independent
+  catalog, and objects of an older group are ignored (draft-02 Section 5),
+  since groups arrive on separate streams.
+- The catalog subscription is sent with SUBSCRIBER_PRIORITY 0, ahead of the
+  media tracks at the default 128 (draft-02 Section 5).
+- Not supported from draft-02: the `object` stream mapping of LOC tracks
+  (the pipeline does not reorder objects), MSF_COMPRESSION, catalogs that
+  reference other catalogs, and init data in MOQT properties.
 - Content protection is signaled through the `contentProtections` array
   at the catalog root and referenced by `contentProtectionRefIDs` on
   individual tracks (CMSF ContentProtection signaling)

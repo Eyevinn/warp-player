@@ -27,6 +27,7 @@ import {
   locationFilterParameter,
   namespaceFields,
   relativeStartFilter,
+  subscriberPriorityParameter,
 } from "./wire18";
 
 // Unidirectional stream types (draft-18 Table 3).
@@ -131,6 +132,9 @@ export interface SubscribeOptions {
   // Draft-22 only: ask for a fill fetch stream covering `filter`, whose
   // objects go to `callback` (Section 3.4).
   fill?: { filter: LocationFilter; callback: ObjectCallback };
+  // The SUBSCRIBER_PRIORITY to send, 0 (highest) to 255; the publisher
+  // assumes DEFAULT_SUBSCRIBER_PRIORITY when it is absent.
+  subscriberPriority?: number;
 }
 
 // Result of subscribeTrackWithInfo
@@ -957,12 +961,16 @@ export class TracksManager {
     const label = `${namespace}:${trackName}`;
 
     // draft-18 moved subscriber priority, group order, forward and the filter
-    // out of SUBSCRIBE's fixed fields and into Message Parameters. Only the
-    // filter, and in draft-22 the fill, are set here; the rest are left at
-    // their defaults, which is what this player wants anyway.
+    // out of SUBSCRIBE's fixed fields and into Message Parameters. The
+    // filter, the subscriber priority when asked for, and in draft-22 the
+    // fill are set here; the rest are left at their defaults, which is what
+    // this player wants anyway.
     const parameters: Parameter[] = [
       locationFilterParameter(options?.filter ?? relativeStartFilter(0n)),
     ];
+    if (options?.subscriberPriority !== undefined) {
+      parameters.push(subscriberPriorityParameter(options.subscriberPriority));
+    }
     let fill: FetchDelivery | undefined;
     if (options?.fill) {
       if (this.version !== Version.DRAFT_22) {
