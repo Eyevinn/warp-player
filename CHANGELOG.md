@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-01
+
+ClearKey (ECCP) content signaled with the DASH-IF Clear Key system ID plays,
+as mlmpub v0.20.1 signals it. Release it before mlmpub v0.20.1: v0.18.0 does
+not play its ClearKey namespaces.
+
 ### Fixed
 
 - ClearKey content signaled with the DASH-IF Clear Key system ID
@@ -569,7 +575,8 @@ Full [MOQ Transport draft-14][moqt-d14] compliance release.
 - Support for video and audio track selection
 - Real-time playback metrics (buffer levels, latency, playback rate)
 
-[Unreleased]: https://github.com/Eyevinn/warp-player/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/Eyevinn/warp-player/compare/v0.18.1...HEAD
+[0.18.1]: https://github.com/Eyevinn/warp-player/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/Eyevinn/warp-player/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/Eyevinn/warp-player/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/Eyevinn/warp-player/compare/v0.15.0...v0.16.0
