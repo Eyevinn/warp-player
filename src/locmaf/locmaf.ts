@@ -30,6 +30,13 @@ export const LOCMAF_SUPPORTED_VERSIONS: ReadonlySet<string> = new Set(
   LOCMAF_VERSIONS,
 );
 
+/**
+ * The number of groups of a track whose delta-decoding state is kept. A
+ * new group evicts the one that received an object longest ago; a late
+ * delta of an evicted group then rejects, as after a lost full header.
+ */
+export const LOCMAF_OPEN_GROUPS = 4;
+
 /** Per-track LOCMAF state carried across objects within a group. */
 export interface LocmafTrackState {
   /** LOCMAF packaging version of the track. */
@@ -38,10 +45,35 @@ export interface LocmafTrackState {
   initSegment: Uint8Array;
   /** Track context from the CMAF Header (trex/tenc defaults etc). */
   ctx: InitContext;
-  /** In-group delta-decoder state; reset by every full header or
-   * rawBoxes Object, and poisoned by any malformed object so stale
+  /** In-group delta-decoder state by MoQ group, least recently used
+   * first. Each group arrives on its own stream, so the objects of two
+   * groups can interleave. A group's state is reset by every full header
+   * or rawBoxes Object, and poisoned by any malformed object so stale
    * deltas reject until the next re-anchor. */
-  group: LocmafGroupState;
+  groups: Map<number, LocmafGroupState>;
+}
+
+/** The delta-decoder state of a group, new if none is kept. */
+export function locmafGroupState(
+  state: LocmafTrackState,
+  group: number,
+): LocmafGroupState {
+  let groupState = state.groups.get(group);
+  if (groupState) {
+    // Keep the map in order of the latest object received.
+    state.groups.delete(group);
+    state.groups.set(group, groupState);
+    return groupState;
+  }
+  groupState = new LocmafGroupState();
+  state.groups.set(group, groupState);
+  for (const old of state.groups.keys()) {
+    if (state.groups.size <= LOCMAF_OPEN_GROUPS) {
+      break;
+    }
+    state.groups.delete(old);
+  }
+  return groupState;
 }
 
 export interface InitializedLocmafTrack {
@@ -101,7 +133,7 @@ export function createLocmafTrackState(
     version,
     initSegment,
     ctx: parseInitContext(initSegment, version),
-    group: new LocmafGroupState(),
+    groups: new Map(),
   };
 }
 
@@ -126,6 +158,9 @@ export function initializeLocmafTrack(
  * malformed object is dropped with a warning — the group state is then
  * poisoned, so subsequent delta objects are also dropped until the
  * next full header or rawBoxes Object re-anchors.
+ *
+ * `sequenceNumber` is the MoQ group ID of the Object, and selects the
+ * delta-decoder state of its group (see `LocmafTrackState.groups`).
  */
 export function decompressMoofWithTrackInfo(
   payload: Uint8Array | ArrayBuffer,
@@ -134,7 +169,11 @@ export function decompressMoofWithTrackInfo(
 ): { bytes: Uint8Array; trackInfo: MediaTrackInfo } | undefined {
   let result;
   try {
-    result = decodeObject(ensureUint8Array(payload), state.group, state.ctx);
+    result = decodeObject(
+      ensureUint8Array(payload),
+      locmafGroupState(state, sequenceNumber),
+      state.ctx,
+    );
   } catch (err) {
     console.warn(`locmaf: dropping object (seq ${sequenceNumber}):`, err);
     return undefined;
