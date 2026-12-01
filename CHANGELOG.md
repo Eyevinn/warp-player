@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- ClearKey content signaled with the DASH-IF Clear Key system ID
+  (`e2719d58-…`) plays; the W3C Common SystemID (`1077efec-…`) is still
+  accepted
+
 ## [0.18.0] - 2026-12-01
 
 The player reads MSF draft-02 catalogs and LOCMAF packaging version 0.4, and

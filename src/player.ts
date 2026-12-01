@@ -303,18 +303,24 @@ export class Player {
   private widevine = "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed";
   private playready = "9a04f079-9840-4286-ab92-e65be0885f95";
   private fairplay = "94ce86fb-07ff-4f43-adb8-93d2fa968ca2";
-  private clearkey = "1077efec-c0b2-4d02-ace3-3c1e52e2fb4b";
+  // ClearKey is signaled with the DASH-IF Clear Key system ID (DASH-IF IOP
+  // Part 6, clause 8). Catalogs that follow the earlier CMSF text use the W3C
+  // Common SystemID instead, so both are accepted, as in dash.js.
+  private clearkey = "e2719d58-a985-b3c9-781a-b030af78d30e";
+  private clearkeyCommon = "1077efec-c0b2-4d02-ace3-3c1e52e2fb4b";
   private drmSystems: Record<string, string> = {
     [this.widevine]: "widevine",
     [this.playready]: "playready",
     [this.fairplay]: "fairplay",
     [this.clearkey]: "clearkey",
+    [this.clearkeyCommon]: "clearkey",
   };
   private keySystems: Record<string, string> = {
     [this.widevine]: "com.widevine.alpha",
     [this.playready]: "com.microsoft.playready",
     [this.fairplay]: "com.apple.fps",
     [this.clearkey]: "org.w3.clearkey",
+    [this.clearkeyCommon]: "org.w3.clearkey",
   };
 
   /**
@@ -3771,6 +3777,7 @@ export class Player {
             drmSystemSupported = await isFairplaySupported();
             break;
           case this.clearkey:
+          case this.clearkeyCommon:
             try {
               await navigator.requestMediaKeySystemAccess("org.w3.clearkey", [
                 {
@@ -4028,7 +4035,7 @@ export class Player {
     try {
       if (systemID === this.widevine) {
         license = await this.makeWidevineRequest(event, licenseURL);
-      } else if (systemID === this.clearkey) {
+      } else if (this.drmSystems[systemID] === "clearkey") {
         license = await this.makeClearkeyRequest(event, licenseURL);
       } else if (systemID === this.playready) {
         license = await this.makePlayreadyRequest(event, licenseURL);
@@ -5722,6 +5729,7 @@ export class Player {
       case this.fairplay:
         return "FairPlay";
       case this.clearkey:
+      case this.clearkeyCommon:
         return "ClearKey";
       default:
         return systemId;
